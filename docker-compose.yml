@@ -1,0 +1,123 @@
+name: gsm2sip-telephony
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One-shot schema migration. Runs before Asterisk and the API so the
+  # Drizzle-managed tables (including Asterisk's ps_* Realtime tables) exist.
+  db-migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    working_dir: /repo/packages/database
+    command: ["node", "dist/migrate-cli.js"]
+    restart: "no"
+
+  asterisk:
+    build:
+      context: ./asterisk
+      args:
+        ASTERISK_TAG: ${ASTERISK_TAG}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_HOST: postgres
+      BOT_WS_TLS_ENABLED: ${BOT_WS_TLS_ENABLED:-no}
+    env_file: .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "5060:5060/udp"
+      - "5060:5060/tcp"
+      - "8088:8088" # ARI / HTTP (keep off untrusted networks)
+      - "10000-10100:10000-10100/udp"
+    healthcheck:
+      test: ["CMD-SHELL", "asterisk -rx 'core show uptime' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+      asterisk:
+        condition: service_healthy
+    environment:
+      PORT: 3000
+      API_KEY: ${API_KEY}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET}
+      # Keep the password URL-safe (encode @ : / # %); it is interpolated into this URL.
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      ARI_URL: http://asterisk:8088
+      ARI_USER: ${ARI_USER}
+      ARI_PASSWORD: ${ARI_PASSWORD}
+      ARI_APP: gsm2sip
+      DEFAULT_GATEWAY_MATCH: ${DEFAULT_GATEWAY_MATCH}
+      SIP_PUBLIC_HOST: ${SIP_PUBLIC_HOST:-127.0.0.1}
+      CALL_RETENTION_DAYS: ${CALL_RETENTION_DAYS:-90}
+      MESSAGE_RETENTION_DAYS: ${MESSAGE_RETENTION_DAYS:-90}
+    ports:
+      - "3000:3000"
+
+  # Isolated database for the test profile (never touches the live stack's data).
+  postgres-e2e:
+    profiles: ["test"]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: gsm2sip_e2e
+    volumes:
+      - e2e-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d gsm2sip_e2e"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One-off test runner, so no local Node/pnpm is needed:
+  #   docker compose --profile test run --rm api-test
+  api-test:
+    profiles: ["test"]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: test
+    depends_on:
+      postgres-e2e:
+        condition: service_healthy
+    environment:
+      E2E_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres-e2e:5432/gsm2sip_e2e
+    volumes:
+      - ./apps/api/test:/repo/apps/api/test:ro
+    command: ["sh", "-c", "pnpm test && pnpm run test:e2e"]
+
+volumes:
+  pgdata:
+  e2e-pgdata:

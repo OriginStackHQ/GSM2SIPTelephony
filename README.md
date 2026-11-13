@@ -1,0 +1,161 @@
+# GSM2SIP Telephony (NestJS)
+
+Programmable inbound/outbound voice + SMS on Asterisk 22.10.1 (LTS) and GSM2SIP SIMs. The control
+plane is **NestJS / TypeScript**.
+
+```
+GSM2SIP phone --SIP--> Asterisk 22.10.1 --ARI (HTTP+WS)--> NestJS control API --> Postgres
+                          |  PJSIP Realtime (ps_* tables in the same Postgres)
+                          +--> application endpoint (chan_websocket or PJSIP)
+```
+
+## Run (everything in Docker: Postgres 17, Asterisk, Node)
+
+```
+cp .env.example .env        # edit passwords + addresses
+docker compose up --build
+curl -H "X-API-Key: $API_KEY" localhost:3000/v1/gateways      # docs: http://localhost:3000/docs
+```
+
+No local Node install is required; the control API, tests and build all run in containers.
+
+## Monorepo (pnpm + Turborepo)
+
+The Node control plane lives in `apps/api` as the `@gsm2sip-telephony/api` workspace package;
+`asterisk/` stays at the root as infrastructure.
+
+```
+pnpm install                                # install workspace dependencies
+pnpm build                                  # turbo run build
+pnpm typecheck
+pnpm test                                   # unit tests
+pnpm dev                                    # nest start --watch
+pnpm format                                 # prettier --write .
+pnpm format:check                           # prettier --check .
+pnpm db:generate                            # drizzle-kit generate (packages/database)
+pnpm db:migrate                             # apply pending migrations (run before dev)
+pnpm db:studio                              # drizzle-kit studio
+pnpm --filter @gsm2sip-telephony/api <script>     # run a package script directly
+```
+
+pnpm is pinned to the version in `packageManager` (12.8.1). The Drizzle schema,
+client and migrations live in `packages/database` (`@gsm2sip-telephony/database`);
+`apps/api` only imports them. Migrations are a release step: the compose
+`db-migrate` service (or `pnpm db:migrate` locally) must run before the API — it
+refuses to start against an un-migrated database. Compose builds `DATABASE_URL`
+from the `POSTGRES_*` values used by the postgres image; for local Node
+(`pnpm dev`, `db:*`) set `DATABASE_URL` in `.env` yourself. Keep
+`POSTGRES_PASSWORD` URL-safe or URL-encode it: it is interpolated into
+`DATABASE_URL`, so raw `@ : / # %` break the DSN. `API_KEY` must be at
+least 16 characters or the API refuses to boot; in production
+`WEBHOOK_SECRET` and `ARI_PASSWORD` are required too.
+
+Live call state lives in memory, so on boot the API marks calls left
+`queued`/`ringing`/`in-progress` as `failed`. This assumes a single API
+instance: with multiple replicas or rolling deploys, a new instance will fail
+calls still owned by a live one, so run one instance until state is shared.
+
+Both packages are ESM (`"type": "module"`, `module`/`moduleResolution: "nodenext"`),
+so relative imports use explicit `.js` extensions. NestJS 12 and its modules are
+ESM-only; local development therefore needs Node.js **>=22.12** (the Docker images
+use `node:22-alpine`). Tests run with **Vitest**.
+
+Swagger UI is at **http://localhost:3000/docs** (schema: `/docs-json`). Click **Authorize** and enter
+your `API_KEY` once — every `/v1/*` operation then sends `X-API-Key` from "Try it out". `/health` stays public
+and returns 503 unless Postgres, ARI REST and the ARI event WebSocket are all reachable.
+Quick start:
+
+```
+POST /v1/gateways      {"name":"gsm-1","sip_user":"1001","sip_password":"<12+ chars>","host":"<phone IP or CIDR>"}
+POST /v1/applications  {"name":"bot","target_type":"websocket","target_uri":"pipecat","extra_headers":"agentType=sales,language=es"}   # section in websocket_client.conf
+POST /v1/numbers       {"msisdn":"+919876543210","gateway_id":"<id>","application_id":"<id>"}
+POST /v1/calls         {"from":"+919876543210","to":"+14155550100","application_id":"<id>"}
+POST /v1/messages      {"src":"+919876543210","dst":"+14155550100","text":"hi"}
+```
+
+SIMs are also auto-created from the gateway's `X-GW-Number-N` announcement after it registers.
+Webhooks (`call.answered`, `call.completed`, `message.received`, `message.status`) go to the
+application's `webhook_url`, signed with HMAC-SHA256 in `X-GSM2SIP-Signature`. The payload is
+`{event, at, data}`, where `data` uses the same snake_case fields as the REST API. Delivery
+retries with backoff on network errors, 5xx, 408 and 429; other 4xx responses are not retried.
+Delivery is in-memory, so events in flight when the API restarts are lost (an outbox table
+would be needed to close that gap).
+
+Point the GSM2SIP app at: server = this host, user = `sip_user`, password = `sip_password`.
+
+## Bot context (Plivo-compatible)
+
+`applications.extra_headers` (and the optional per-call override on `POST /v1/calls`) uses
+Plivo's `key1=value1,key2=value2` format. The application leg receives it as the
+`extra_headers` variable; chan_websocket appends it to the media WebSocket query string, e.g.
+`?call_id=...&extra_headers=agentType%3Dsales`. On Plivo the same string maps to Start Stream
+`extraHeaders`, where the bot reads it from the `start` event's `extra_headers`.
+
+### Large context (e-commerce, CRM, ...)
+
+`extra_headers` is capped at **1000 characters** by the API — well below Plivo's 4 KB
+WebSocket payload limit — so it is for **small metadata only**. Do not send orders,
+addresses, carts, or any large/PII payload through it (the value appears in Asterisk and
+Plivo logs).
+
+Recommended pattern (matches Pipecat/Plivo guidance): pass an identifier and let the bot
+fetch the full context from your own API before the LLM starts.
+
+```
+e-commerce backend --POST /v1/calls (extra_headers=customer_id=...)--> control plane
+                                                                           |
+                                                                     media WebSocket
+                                                                           v
+                                                                         bot --GET /internal/customer/{id}/context--> e-commerce API
+```
+
+```jsonc
+// POST /v1/calls
+{
+  "from": "+919876543210",
+  "to": "+14155550100",
+  "application_id": "<id>",
+  "extra_headers": "customer_id=12345", // or a short-lived signed token
+}
+```
+
+- **Outbound**: the bot reads `customer_id` (or the token) from its `extra_headers` media
+  WebSocket parameter, then fetches the full context asynchronously (`httpx.AsyncClient` etc.).
+- **Inbound**: the bot uses `from_number` / `call_id` (already in the dial variables) to look
+  the customer up.
+- **Security**: prefer a short-lived signed token over a raw id; protect the internal
+  context API with a shared secret or private networking; keep PII out of the phone leg.
+- **Latency**: fetch concurrently/async before the first turn; the media stream is already up.
+
+## Tests (in Docker, no local Node needed)
+
+```
+docker compose --profile test run --rm api-test   # unit + e2e, isolated Postgres 17
+docker compose --profile test rm -sf postgres-e2e # remove only the test database
+docker volume rm gsm2sip-telephony_e2e-pgdata     # optional: drop the e2e data
+```
+
+The `test` profile starts its own `postgres-e2e` container (control tables and Asterisk's
+`ps_*` tables via drizzle on boot) so it never touches the running stack's data. If you do
+have Node locally, `pnpm install` once at the repo root and then run `pnpm test` /
+`pnpm test:e2e` (or `pnpm --filter @gsm2sip-telephony/api test`).
+
+## Verification
+
+`docker compose --profile test run --rm api-test` runs the suites in Docker against an isolated
+Postgres 17: 27 unit tests, and 21 end-to-end tests of the full `AppModule` against real Postgres
+and a **fake ARI server** (provisioning + re-provisioning, inbound/outbound/transfer/hangup,
+SMS in/out/reports/dedupe, rebinding, auth, stale-SMS sweep). The API refuses to start against an
+un-migrated database.
+
+The live stack adds Asterisk 22.10.1 + a GSM2SIP gateway: PJSIP Realtime provisions endpoints
+(auth/aor/identify), inbound and outbound calls connect and carry media, SMS is sent/received with
+delivery reports, and deleting a gateway removes its `ps_*` rows.
+
+## Known limits
+
+- Gateways are identified by **source IP** (the app sends `From: +E.164`, so username matching fails). Two phones behind one NAT/Docker bridge IP cannot be told apart; give each its own IP/CIDR in `host`. On Docker Desktop the phone's packets arrive from the bridge gateway (`172.18.0.1`), so match the bridge subnet (`172.18.0.0/16`, the `DEFAULT_GATEWAY_MATCH` default), not the phone's LAN address.
+- Live-call state is in memory; a control restart marks in-flight calls `failed`.
+- `sip_password` is stored in clear text (Asterisk digest auth needs it or an MD5 credential).
+- `websocket` applications reference sections of `websocket_client.conf`; adding a new one needs a conf edit + reload.
+- Docker Desktop on Windows NATs UDP/RTP; a phone on the LAN may need host networking or a Linux host for audio.
