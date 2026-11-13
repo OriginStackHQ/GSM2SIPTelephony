@@ -1,0 +1,73 @@
+import { sql } from "drizzle-orm";
+import {
+  check,
+  foreignKey,
+  index,
+  integer,
+  pgTable,
+  timestamp,
+  uuid,
+  varchar,
+} from "drizzle-orm/pg-core";
+import { applications } from "./application.entity.js";
+import { gateways } from "./gateway.entity.js";
+
+export type CallDirection = "inbound" | "outbound";
+
+/** Every status a call can hold, in lifecycle order (single source of truth). */
+export const CALL_STATUSES = [
+  "queued",
+  "ringing",
+  "in-progress",
+  "completed",
+  "busy",
+  "no-answer",
+  "failed",
+  "canceled",
+] as const;
+
+export type CallStatus = (typeof CALL_STATUSES)[number];
+
+export const calls = pgTable(
+  "calls",
+  {
+    uuid: uuid("uuid").primaryKey(),
+    direction: varchar("direction", { length: 8 })
+      .$type<CallDirection>()
+      .notNull(),
+    fromNumber: varchar("from_number", { length: 40 }).notNull(),
+    toNumber: varchar("to_number", { length: 40 }).notNull(),
+    sim: varchar("sim", { length: 20 }),
+    gatewayId: uuid("gateway_id"),
+    applicationId: uuid("application_id"),
+    status: varchar("status", { length: 16 }).$type<CallStatus>().notNull(),
+    hangupCause: integer("hangup_cause"),
+    hangupSource: varchar("hangup_source", { length: 16 }),
+    startedAt: timestamp("started_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("calls_started_idx").on(t.startedAt),
+    index("calls_status_idx").on(t.status),
+    check(
+      "calls_direction_check",
+      sql`${t.direction} in ('inbound', 'outbound')`,
+    ),
+    foreignKey({
+      name: "calls_gateway_id_fkey",
+      columns: [t.gatewayId],
+      foreignColumns: [gateways.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: "calls_application_id_fkey",
+      columns: [t.applicationId],
+      foreignColumns: [applications.id],
+    }).onDelete("set null"),
+  ],
+);
+
+export type Call = typeof calls.$inferSelect;
+export type NewCall = typeof calls.$inferInsert;

@@ -1,0 +1,29 @@
+{
+  "name": "gsm2sip-telephony",
+  "version": "0.1.0",
+  "private": true,
+  "description": "GSM2SIP telephony monorepo (Asterisk + NestJS control plane)",
+  "packageManager": "pnpm@12.8.1",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "start": "turbo run start",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "turbo run test:e2e",
+    "db:generate": "turbo run generate",
+    "db:migrate": "turbo run migrate",
+    "db:push": "turbo run push",
+    "db:check": "turbo run check",
+    "db:studio": "turbo run studio",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "prettier": "^3.9.10",
+    "turbo": "^2.11.11"
+  }
+}

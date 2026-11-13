@@ -1,0 +1,11 @@
+# Local secrets: .env is a working copy of .env.example and must never be committed.
+.env
+
+# api-testing MCP store (environments/dev.json holds the live API key).
+.api-testing/
+
+# Dependencies, build output and caches.
+node_modules/
+dist/
+.turbo/
+*.tsbuildinfo
