@@ -17,6 +17,8 @@ export interface CallSession {
   toNumber: string;
   answered: boolean;
   ended: boolean;
+  /** call.ringing is emitted once even if ARI repeats the Ringing state. */
+  ringingNotified?: boolean;
   /** Effective Plivo-style `key1=value1,key2=value2` context for the current application leg. */
   extraHeaders?: string | null;
   watchdog?: NodeJS.Timeout;

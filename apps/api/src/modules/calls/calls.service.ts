@@ -22,6 +22,7 @@ import {
 import { ApplicationsService } from "../applications/applications.service.js";
 import { AriClient } from "../ari/ari.client.js";
 import { findNumberWithGateway } from "../numbers/number-lookup.js";
+import { WebhooksService } from "../webhooks/webhooks.service.js";
 import { CallLifecycleService, WATCHDOG_MS } from "./call-lifecycle.service.js";
 import { CallSession, CallSessions } from "./call-sessions.js";
 import { buildGsmDial } from "./dial-string.js";
@@ -40,6 +41,7 @@ export class CallsService {
     private readonly ari: AriClient,
     private readonly sessions: CallSessions,
     private readonly life: CallLifecycleService,
+    private readonly webhooks: WebhooksService,
   ) {}
 
   /**
@@ -86,6 +88,7 @@ export class CallsService {
       extraHeaders: dto.extra_headers ?? app.extraHeaders ?? null,
     };
     this.sessions.add(session);
+    this.webhooks.emit(app.webhookUrl, "call.initiated", await this.get(callUuid));
 
     try {
       await this.ari.originate({
@@ -107,6 +110,9 @@ export class CallsService {
         `could not originate: ${(e as Error).message}`,
       );
     }
+    // This gateway does not send a 180 for the originated leg, so alerting is
+    // emitted as soon as Asterisk accepts the originate.
+    await this.life.markRinging(session);
     // Covers ARI builds that don't report a never-answered originated channel.
     this.life.armWatchdog(session, RING_WATCHDOG_MS);
     return this.get(callUuid);

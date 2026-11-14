@@ -6,7 +6,10 @@ import {
 } from "../../database/database.module.js";
 import { calls, type CallStatus } from "@gsm2sip-telephony/database";
 import { AriClient } from "../ari/ari.client.js";
-import { WebhooksService } from "../webhooks/webhooks.service.js";
+import {
+  WebhooksService,
+  type WebhookEvent,
+} from "../webhooks/webhooks.service.js";
 import {
   CallEnd,
   HangupSource,
@@ -18,6 +21,14 @@ import { buildAppDial } from "./dial-string.js";
 
 export const APP_LEG_TIMEOUT_S = 30;
 export const WATCHDOG_MS = (APP_LEG_TIMEOUT_S + 15) * 1000;
+
+/** One terminal event per call: the outcome-specific one, or call.completed. */
+const TERMINAL_EVENT: Partial<Record<CallStatus, WebhookEvent>> = {
+  busy: "call.busy",
+  "no-answer": "call.no_answer",
+  failed: "call.failed",
+  canceled: "call.canceled",
+};
 
 /** Shared call operations used by both the ARI event handler and the HTTP API. */
 @Injectable()
@@ -91,6 +102,24 @@ export class CallLifecycleService implements OnApplicationBootstrap {
     await this.db.update(calls).set({ status }).where(eq(calls.uuid, callUuid));
   }
 
+  /** Re-read the stored row and POST it; the webhook payload is always the DB row. */
+  async emitRecorded(s: CallSession, event: WebhookEvent) {
+    const [call] = await this.db
+      .select()
+      .from(calls)
+      .where(eq(calls.uuid, s.callUuid))
+      .limit(1);
+    if (call) this.webhooks.emit(s.application.webhookUrl, event, call);
+  }
+
+  /** Alerting: emitted once per call even though ARI can repeat ChannelStateChange. */
+  async markRinging(s: CallSession) {
+    if (s.ringingNotified) return;
+    s.ringingNotified = true;
+    await this.setStatus(s.callUuid, "ringing");
+    await this.emitRecorded(s, "call.ringing");
+  }
+
   async markAnswered(s: CallSession) {
     if (s.answered) return;
     s.answered = true;
@@ -99,13 +128,7 @@ export class CallLifecycleService implements OnApplicationBootstrap {
       .update(calls)
       .set({ status: "in-progress", answeredAt: new Date() })
       .where(eq(calls.uuid, s.callUuid));
-    const [call] = await this.db
-      .select()
-      .from(calls)
-      .where(eq(calls.uuid, s.callUuid))
-      .limit(1);
-    if (call)
-      this.webhooks.emit(s.application.webhookUrl, "call.answered", call);
+    await this.emitRecorded(s, "call.answered");
   }
 
   /** Fire-and-forget teardown for timers/event handlers: never rejects. */
@@ -155,8 +178,10 @@ export class CallLifecycleService implements OnApplicationBootstrap {
       .from(calls)
       .where(eq(calls.uuid, s.callUuid))
       .limit(1);
-    if (call)
-      this.webhooks.emit(s.application.webhookUrl, "call.completed", call);
+    if (call) {
+      const event = TERMINAL_EVENT[call.status] ?? "call.completed";
+      this.webhooks.emit(s.application.webhookUrl, event, call);
+    }
     this.log.log(
       `call ${s.callUuid} ${call?.status} (cause=${end.cause} by ${end.source})`,
     );

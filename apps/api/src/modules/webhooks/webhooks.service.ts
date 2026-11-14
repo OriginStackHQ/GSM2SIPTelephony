@@ -1,15 +1,31 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { createHmac } from "crypto";
+import { createHmac, randomUUID } from "crypto";
 import { toSnake } from "../../common/interceptors/snake-case.interceptor.js";
 import { AppConfig } from "../../config/configuration.js";
 
 export type WebhookEvent =
-  "call.answered" | "call.completed" | "message.received" | "message.status";
+  | "call.initiated"
+  | "call.ringing"
+  | "call.answered"
+  | "call.completed"
+  | "call.busy"
+  | "call.no_answer"
+  | "call.failed"
+  | "call.canceled"
+  | "message.initiated"
+  | "message.sent"
+  | "message.submitted"
+  | "message.delivered"
+  | "message.undelivered"
+  | "message.failed"
+  | "message.received";
 
 /**
  * Fire-and-forget JSON POST to an application's webhook_url, HMAC-SHA256 signed
  * in `X-GSM2SIP-Signature` (hex of the raw body). 3 attempts, 1 s / 4 s backoff.
+ * Each event gets one `id` that is reused by every retry attempt, so consumers
+ * can dedupe at-least-once delivery.
  */
 @Injectable()
 export class WebhooksService {
@@ -26,11 +42,17 @@ export class WebhooksService {
     data: unknown,
   ): void {
     if (!url) return;
-    void this.deliver(url, event, data);
+    void this.deliver(url, randomUUID(), event, data);
   }
 
-  private async deliver(url: string, event: WebhookEvent, data: unknown) {
+  private async deliver(
+    url: string,
+    id: string,
+    event: WebhookEvent,
+    data: unknown,
+  ) {
     const body = JSON.stringify({
+      id,
       event,
       at: new Date().toISOString(),
       data: toSnake(data),
@@ -38,6 +60,7 @@ export class WebhooksService {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "X-GSM2SIP-Event": event,
+      "X-GSM2SIP-Event-Id": id,
     };
     if (this.secret)
       headers["X-GSM2SIP-Signature"] = createHmac("sha256", this.secret)
@@ -58,16 +81,16 @@ export class WebhooksService {
         if (res.ok) return;
         if (permanent(res.status)) {
           this.log.warn(
-            `webhook ${event} -> ${url}: HTTP ${res.status}; not retrying`,
+            `webhook ${event} (${id}) -> ${url}: HTTP ${res.status}; not retrying`,
           );
           return;
         }
         this.log.warn(
-          `webhook ${event} -> ${url}: HTTP ${res.status} (attempt ${attempt})`,
+          `webhook ${event} (${id}) -> ${url}: HTTP ${res.status} (attempt ${attempt})`,
         );
       } catch (e) {
         this.log.warn(
-          `webhook ${event} -> ${url}: ${(e as Error).message} (attempt ${attempt})`,
+          `webhook ${event} (${id}) -> ${url}: ${(e as Error).message} (attempt ${attempt})`,
         );
       }
       if (attempt < 3)

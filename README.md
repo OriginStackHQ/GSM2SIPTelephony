@@ -14,7 +14,7 @@ GSM2SIP phone --SIP--> Asterisk 22.10.1 --ARI (HTTP+WS)--> NestJS control API --
 ```
 cp .env.example .env        # edit passwords + addresses
 docker compose up --build
-curl -H "X-API-Key: $API_KEY" localhost:3000/v1/gateways      # docs: http://localhost:3000/docs
+curl -H "X-API-Key: $API_KEY" localhost:3080/v1/gateways      # docs: http://localhost:3080/docs
 ```
 
 No local Node install is required; the control API, tests and build all run in containers.
@@ -60,7 +60,7 @@ so relative imports use explicit `.js` extensions. NestJS 12 and its modules are
 ESM-only; local development therefore needs Node.js **>=22.12** (the Docker images
 use `node:22-alpine`). Tests run with **Vitest**.
 
-Swagger UI is at **http://localhost:3000/docs** (schema: `/docs-json`). Click **Authorize** and enter
+Swagger UI is at **http://localhost:3080/docs** (schema: `/docs-json`). Click **Authorize** and enter
 your `API_KEY` once — every `/v1/*` operation then sends `X-API-Key` from "Try it out". `/health` stays public
 and returns 503 unless Postgres, ARI REST and the ARI event WebSocket are all reachable.
 Quick start:
@@ -74,9 +74,16 @@ POST /v1/messages      {"src":"+919876543210","dst":"+14155550100","text":"hi"}
 ```
 
 SIMs are also auto-created from the gateway's `X-GW-Number-N` announcement after it registers.
-Webhooks (`call.answered`, `call.completed`, `message.received`, `message.status`) go to the
-application's `webhook_url`, signed with HMAC-SHA256 in `X-GSM2SIP-Signature`. The payload is
-`{event, at, data}`, where `data` uses the same snake_case fields as the REST API. Delivery
+Webhooks go to the application's `webhook_url`, signed with HMAC-SHA256 in
+`X-GSM2SIP-Signature`. Calls: `call.initiated`, `call.ringing`, `call.answered`,
+`call.completed`, `call.busy`, `call.no_answer`, `call.failed`, `call.canceled`
+(a terminal call emits exactly one of the five terminal events).
+Outbound `call.ringing` fires when Asterisk accepts the originate (this gateway sends
+no SIP `180`); inbound uses the real ARI `Ring` state.
+SMS: `message.initiated`, `message.sent`, `message.submitted`, `message.delivered`,
+`message.undelivered`, `message.failed`, `message.received`. The payload is
+`{id, event, at, data}`, where `data` uses the same snake_case fields as the REST API
+and `id` is repeated in `X-GSM2SIP-Event-Id` (one id per event, reused by retries). Delivery
 retries with backoff on network errors, 5xx, 408 and 429; other 4xx responses are not retried.
 Delivery is in-memory, so events in flight when the API restarts are lost (an outbox table
 would be needed to close that gap).

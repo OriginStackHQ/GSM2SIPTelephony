@@ -83,7 +83,7 @@ export class CallEventsService {
       ev.channel.state === "Ringing" &&
       !found.session.answered
     ) {
-      await this.life.setStatus(found.session.callUuid, "ringing");
+      await this.life.markRinging(found.session);
     }
   }
 
@@ -167,6 +167,8 @@ export class CallEventsService {
       extraHeaders: app.extraHeaders ?? null,
     };
     this.sessions.add(session);
+    await this.life.emitRecorded(session, "call.initiated");
+    await this.life.markRinging(session);
 
     // Without 180 the gateway gives up after ~30 s of silence ("no ringing from the server").
     await this.ari.ring(gsmChannelId);

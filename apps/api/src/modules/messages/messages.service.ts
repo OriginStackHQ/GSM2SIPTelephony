@@ -25,6 +25,7 @@ import {
   numbers,
   type Message,
   type MessageDirection,
+  type MessageStatus,
   type NewMessage,
 } from "@gsm2sip-telephony/database";
 import { ApplicationsService } from "../applications/applications.service.js";
@@ -32,7 +33,7 @@ import { AriClient } from "../ari/ari.client.js";
 import type { TextMessageReceivedEvent } from "../ari/ari.types.js";
 import { GatewaysService } from "../gateways/gateways.service.js";
 import { findNumberWithGateway } from "../numbers/number-lookup.js";
-import { WebhooksService } from "../webhooks/webhooks.service.js";
+import { WebhooksService, type WebhookEvent } from "../webhooks/webhooks.service.js";
 import { SendMessageDto } from "./dto/messages.dto.js";
 import { canAdvance, headerMap, reportStatus } from "./sms-headers.js";
 import { AppConfig } from "../../config/configuration.js";
@@ -48,6 +49,14 @@ const parseParts = (raw: string | undefined): number | null =>
 const GATEWAY_SMS_EXPIRY_MS = 24 * 60 * 60 * 1000;
 export const QUEUED_SMS_TIMEOUT_MS = GATEWAY_SMS_EXPIRY_MS + 60 * 60 * 1000;
 export const STALE_SMS_ERROR = "no report from gateway";
+
+/** One webhook per delivery-report transition; the report's status picks the event. */
+const REPORT_EVENT: Partial<Record<MessageStatus, WebhookEvent>> = {
+  submitted: "message.submitted",
+  delivered: "message.delivered",
+  undelivered: "message.undelivered",
+  failed: "message.failed",
+};
 
 @Injectable()
 export class MessagesService implements OnApplicationBootstrap {
@@ -91,7 +100,7 @@ export class MessagesService implements OnApplicationBootstrap {
         ),
       )
       .returning();
-    for (const m of stale) await this.notify(m, "message.status");
+    for (const m of stale) await this.notify(m, "message.failed");
     if (stale.length)
       this.log.warn(`marked ${stale.length} stale queued SMS as failed`);
   }
@@ -125,6 +134,7 @@ export class MessagesService implements OnApplicationBootstrap {
       gatewayId: num.gatewayId,
       applicationId: dto.application_id ?? num.applicationId,
     });
+    await this.notify(await this.get(uuid), "message.initiated");
     try {
       await this.ari.sendMessage({
         to: `pjsip:${gateway.sipUser}`,
@@ -145,10 +155,12 @@ export class MessagesService implements OnApplicationBootstrap {
           updatedAt: new Date(),
         })
         .where(eq(messages.uuid, uuid));
+      await this.notify(await this.get(uuid), "message.failed");
       throw new BadGatewayException(
         `could not hand message to Asterisk: ${(e as Error).message}`,
       );
     }
+    await this.notify(await this.get(uuid), "message.sent");
     return this.get(uuid);
   }
 
@@ -222,7 +234,9 @@ export class MessagesService implements OnApplicationBootstrap {
       .set(patch)
       .where(eq(messages.uuid, id))
       .returning();
-    if (updated) await this.notify(updated, "message.status");
+    if (!updated) return;
+    const event = REPORT_EVENT[updated.status];
+    if (event) await this.notify(updated, event);
   }
 
   private async onInbound(
@@ -286,10 +300,7 @@ export class MessagesService implements OnApplicationBootstrap {
     await this.notify(m, "message.received");
   }
 
-  private async notify(
-    m: Message,
-    event: "message.received" | "message.status",
-  ) {
+  private async notify(m: Message, event: WebhookEvent) {
     if (!m.applicationId) return;
     const app = await this.apps.get(m.applicationId).catch(() => null);
     this.webhooks.emit(app?.webhookUrl, event, m);
