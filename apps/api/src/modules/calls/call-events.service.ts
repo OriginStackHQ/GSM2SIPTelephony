@@ -3,6 +3,7 @@ import { OnEvent } from "@nestjs/event-emitter";
 import { randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 import { isE164 } from "../../common/utils/e164.js";
+import { isUniqueViolation } from "../../common/utils/pg-errors.js";
 import {
   InjectDrizzle,
   type Database,
@@ -152,7 +153,17 @@ export class CallEventsService {
       return;
     }
 
-    await this.db.insert(calls).values({ ...base, status: "ringing" });
+    try {
+      await this.db.insert(calls).values({ ...base, status: "ringing" });
+    } catch (e) {
+      if (isUniqueViolation(e)) {
+        // calls_one_live_per_sim: the SIM is already on a call; 486 BUSY.
+        this.log.warn(`inbound call to ${to} via ${endpoint}: SIM busy (486)`);
+        await this.ari.hangup(gsmChannelId, 17);
+        return;
+      }
+      throw e;
+    }
     const session: CallSession = {
       callUuid,
       direction: "inbound",

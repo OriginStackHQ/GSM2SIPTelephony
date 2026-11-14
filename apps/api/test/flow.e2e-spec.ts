@@ -217,7 +217,7 @@ d("control plane flow", () => {
       name: "ivr",
       target_type: "websocket",
       target_uri: "pipecat",
-      webhook_url: "http://127.0.0.1:9/hook",
+      webhook_url: "https://127.0.0.1:9/hook",
       extra_headers: "agentType=sales,language=es",
     });
     const b = await api("POST", "/v1/applications", {

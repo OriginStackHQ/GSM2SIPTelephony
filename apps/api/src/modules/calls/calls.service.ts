@@ -10,6 +10,7 @@ import {
 import { randomUUID } from "crypto";
 import { desc, eq } from "drizzle-orm";
 import { clampLimit } from "../../common/utils/pagination.js";
+import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
 import {
   InjectDrizzle,
   type Database,
@@ -63,16 +64,21 @@ export class CallsService {
       );
 
     const callUuid = randomUUID();
-    await this.db.insert(calls).values({
-      uuid: callUuid,
-      direction: "outbound",
-      fromNumber: dto.from,
-      toNumber: dto.to,
-      sim: dto.from,
-      gatewayId: num.gatewayId,
-      applicationId: app.id,
-      status: "queued",
-    });
+    try {
+      await this.db.insert(calls).values({
+        uuid: callUuid,
+        direction: "outbound",
+        fromNumber: dto.from,
+        toNumber: dto.to,
+        sim: dto.from,
+        gatewayId: num.gatewayId,
+        applicationId: app.id,
+        status: "queued",
+      });
+    } catch (e) {
+      // calls_one_live_per_sim: the SIM already has a non-terminal call.
+      rethrowUniqueViolation(e, "SIM is already handling a call");
+    }
 
     const session: CallSession = {
       callUuid,

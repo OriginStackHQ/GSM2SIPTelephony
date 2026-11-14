@@ -40,5 +40,5 @@ COPY --from=build /repo/apps/api/dist ./apps/api/dist
 COPY --from=build /repo/packages/database/dist ./packages/database/dist
 COPY --from=build /repo/packages/database/migrations ./packages/database/migrations
 WORKDIR /repo/apps/api
-EXPOSE 3000
+EXPOSE 3080
 CMD ["node", "dist/main.js"]

@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "calls_one_live_per_sim" ON "calls" USING btree ("sim") WHERE "calls"."status" in ('queued', 'ringing', 'in-progress');

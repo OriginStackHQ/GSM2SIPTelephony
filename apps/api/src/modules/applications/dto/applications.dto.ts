@@ -3,6 +3,11 @@ import { createZodDto } from "nestjs-zod";
 import { e164 } from "../../../common/utils/e164.js";
 import { isValidTargetUri, TARGET_URI_HINT } from "../target-uri.js";
 
+/** Webhook payloads carry numbers and message bodies, so plaintext delivery is refused. */
+const httpsUrl = z
+  .url()
+  .refine((u) => u.startsWith("https://"), "webhook_url must use https://");
+
 /** target_uri must match the application's target_type. */
 export const createApplicationSchema = z
   .strictObject({
@@ -16,7 +21,7 @@ export const createApplicationSchema = z
      */
     target_uri: z.string(),
 
-    webhook_url: z.url().optional(),
+    webhook_url: httpsUrl.optional(),
 
     /**
      * Plivo-compatible bot context headers, e.g. "agentType=sales,language=es".
@@ -40,7 +45,7 @@ export class CreateApplicationDto extends createZodDto(
 export const updateApplicationSchema = z.strictObject({
   name: z.string().max(100).optional(),
   target_uri: z.string().max(500).optional(),
-  webhook_url: z.url().nullish(),
+  webhook_url: httpsUrl.nullish(),
   extra_headers: z.string().max(1000).nullish(),
   enabled: z.boolean().optional(),
 });

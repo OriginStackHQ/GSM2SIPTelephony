@@ -69,7 +69,7 @@ services:
       asterisk:
         condition: service_healthy
     environment:
-      PORT: 3000
+      PORT: 3080
       API_KEY: ${API_KEY}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET}
       # Keep the password URL-safe (encode @ : / # %); it is interpolated into this URL.
@@ -83,7 +83,7 @@ services:
       CALL_RETENTION_DAYS: ${CALL_RETENTION_DAYS:-90}
       MESSAGE_RETENTION_DAYS: ${MESSAGE_RETENTION_DAYS:-90}
     ports:
-      - "3000:3000"
+      - "3080:3080"
 
   # Isolated database for the test profile (never touches the live stack's data).
   postgres-e2e:

@@ -6,6 +6,7 @@ import {
   integer,
   pgTable,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
@@ -52,6 +53,10 @@ export const calls = pgTable(
   (t) => [
     index("calls_started_idx").on(t.startedAt),
     index("calls_status_idx").on(t.status),
+    // A SIM carries one call at a time; terminal rows are excluded so history can grow.
+    uniqueIndex("calls_one_live_per_sim")
+      .on(t.sim)
+      .where(sql`${t.status} in ('queued', 'ringing', 'in-progress')`),
     check(
       "calls_direction_check",
       sql`${t.direction} in ('inbound', 'outbound')`,
