@@ -5,7 +5,6 @@ import {
   normalizeEndpoint,
 } from "../src/modules/calls/dial-string.js";
 import { isE164 } from "../src/common/utils/e164.js";
-import { toSnake } from "../src/common/interceptors/snake-case.interceptor.js";
 import { updateApplicationSchema } from "../src/modules/applications/dto/applications.dto.js";
 import { updateGatewaySchema } from "../src/modules/gateways/dto/gateways.dto.js";
 import {
@@ -43,17 +42,17 @@ describe("dial strings", () => {
     expect(
       buildAppDial({ targetType: "websocket", targetUri: "pipecat" }, ctx),
     ).toBe(
-      "WebSocket/pipecat/c(slin16)v(call_id=u-1,to_number=%2B911111111111,from_number=%2B922222222222,from=PJSIP%2F1001)",
+      "WebSocket/pipecat/c(slin16)v(callId=u-1,toNumber=%2B911111111111,fromNumber=%2B922222222222,gateway=PJSIP%2F1001)",
     );
   });
-  it("websocket target forwards Plivo-style extra_headers as a v() variable", () => {
+  it("websocket target forwards Plivo-style extraHeaders as a v() variable", () => {
     expect(
       buildAppDial(
         { targetType: "websocket", targetUri: "pipecat" },
         { ...ctx, extraHeaders: "agentType=sales,language=es" },
       ),
     ).toBe(
-      "WebSocket/pipecat/c(slin16)v(call_id=u-1,to_number=%2B911111111111,from_number=%2B922222222222,from=PJSIP%2F1001,extra_headers=agentType%3Dsales%2Clanguage%3Des)",
+      "WebSocket/pipecat/c(slin16)v(callId=u-1,toNumber=%2B911111111111,fromNumber=%2B922222222222,gateway=PJSIP%2F1001,extraHeaders=agentType%3Dsales%2Clanguage%3Des)",
     );
   });
   it("sip target is used verbatim", () => {
@@ -132,21 +131,6 @@ describe("SMS headers & reports", () => {
   });
 });
 
-describe("snake-case serializer", () => {
-  it("converts nested keys and dates", () =>
-    expect(
-      toSnake({
-        sipUser: "x",
-        nested: [{ gatewayId: 1 }],
-        at: new Date("2026-01-01T00:00:00Z"),
-      }),
-    ).toEqual({
-      sip_user: "x",
-      nested: [{ gateway_id: 1 }],
-      at: "2026-01-01T00:00:00.000Z",
-    }));
-});
-
 describe("update DTOs can clear optional fields with null", () => {
   const ok = (
     schema: { safeParse: (v: unknown) => { success: boolean } },
@@ -158,16 +142,16 @@ describe("update DTOs can clear optional fields with null", () => {
     expect(ok(updateGatewaySchema, { host: "not-an-ip" })).toBe(false);
   });
 
-  it("application webhook_url and extra_headers accept null", () => {
+  it("application webhookUrl and extraHeaders accept null", () => {
     expect(
       ok(updateApplicationSchema, {
-        webhook_url: null,
-        extra_headers: null,
+        webhookUrl: null,
+        extraHeaders: null,
       }),
     ).toBe(true);
   });
 
-  it("number application_id accepts null (unbind)", () => {
-    expect(ok(updateNumberSchema, { application_id: null })).toBe(true);
+  it("number applicationId accepts null (unbind)", () => {
+    expect(ok(updateNumberSchema, { applicationId: null })).toBe(true);
   });
 });

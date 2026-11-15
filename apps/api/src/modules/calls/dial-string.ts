@@ -9,8 +9,8 @@ export interface DialContext {
   gatewayEndpoint: string;
   /**
    * Plivo-style `key1=value1,key2=value2` bot context. Sent as the
-   * `extra_headers` variable so chan_websocket appends it to the media
-   * WebSocket query string, matching Plivo's Start Stream payload.
+   * `extraHeaders` variable so chan_websocket appends it to the media
+   * WebSocket query string.
    */
   extraHeaders?: string | null;
 }
@@ -20,7 +20,7 @@ const enc = encodeURIComponent; // matches the dialplan's URIENCODE()
 /**
  * Dial string for the APPLICATION leg.
  *  - websocket: chan_websocket client connection, same v() parameters the old dialplan passed
- *    (call_id, to_number, from_number, from=PJSIP/<gateway>) and slin16 media.
+ *    (callId, toNumber, fromNumber, gateway=PJSIP/<gateway>) and slin16 media.
  *  - sip: the stored PJSIP dial string as-is.
  */
 export function buildAppDial(
@@ -29,12 +29,12 @@ export function buildAppDial(
 ): string {
   if (app.targetType === "sip") return app.targetUri;
   const v = [
-    `call_id=${enc(ctx.callUuid)}`,
-    `to_number=${enc(ctx.toNumber)}`,
-    `from_number=${enc(ctx.fromNumber)}`,
-    `from=${enc("PJSIP/" + ctx.gatewayEndpoint)}`,
+    `callId=${enc(ctx.callUuid)}`,
+    `toNumber=${enc(ctx.toNumber)}`,
+    `fromNumber=${enc(ctx.fromNumber)}`,
+    `gateway=${enc("PJSIP/" + ctx.gatewayEndpoint)}`,
   ];
-  if (ctx.extraHeaders) v.push(`extra_headers=${enc(ctx.extraHeaders)}`);
+  if (ctx.extraHeaders) v.push(`extraHeaders=${enc(ctx.extraHeaders)}`);
   return `WebSocket/${app.targetUri}/c(slin16)v(${v.join(",")})`;
 }
 

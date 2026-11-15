@@ -23,7 +23,7 @@ export const applications = pgTable(
     webhookUrl: varchar("webhook_url", { length: 500 }),
     /**
      * Plivo-style `key1=value1,key2=value2` headers for the bot. Delivered to
-     * the application leg as the `extra_headers` variable (query parameter on
+     * the application leg as the `extraHeaders` variable (query parameter on
      * chan_websocket), mirroring Plivo's Start Stream / <Stream> API so the
      * same bot logic keeps working after migrating.
      */

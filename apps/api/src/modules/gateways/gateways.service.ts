@@ -72,13 +72,13 @@ export class GatewaysService implements OnApplicationBootstrap {
         .insert(gateways)
         .values({
           name: dto.name,
-          sipUser: dto.sip_user,
-          sipPassword: dto.sip_password,
+          sipUser: dto.sipUser,
+          sipPassword: dto.sipPassword,
           host: dto.host ?? null,
         })
         .returning();
     } catch (e) {
-      rethrowUniqueViolation(e, "gateway name or sip_user already exists");
+      rethrowUniqueViolation(e, "gateway name or sipUser already exists");
     }
     await this.provisioning.upsert(g);
     return this.view(g);
@@ -110,7 +110,7 @@ export class GatewaysService implements OnApplicationBootstrap {
   async update(id: string, dto: UpdateGatewayDto) {
     await this.getEntity(id);
     const patch: Partial<NewGateway> = { updatedAt: new Date() };
-    if (dto.sip_password !== undefined) patch.sipPassword = dto.sip_password;
+    if (dto.sipPassword !== undefined) patch.sipPassword = dto.sipPassword;
     if (dto.host !== undefined) patch.host = dto.host;
     if (dto.enabled !== undefined) patch.enabled = dto.enabled;
 

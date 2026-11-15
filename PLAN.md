@@ -121,7 +121,7 @@ separate registration.
 | **Application** | A routing target                 | `apps/ivr`, `apps/support`            |
 | **Route**       | Authorization: application ↔ SIM | `apps/support → +91…210 (outbound)`   |
 | **Call**        | One call record                  | uuid, direction, numbers, SIM, status |
-| **Message**     | One SMS record                   | uuid, src, dst, body, status          |
+| **Message**     | One SMS record                   | uuid, fromNumber, toNumber, body, status |
 
 A number has exactly one active application (Plivo-style). Switching the
 application is a row update and applies to the next call; calls in progress keep
@@ -160,9 +160,9 @@ Dialplan (actual, `asterisk/conf/extensions.conf`):
 
 ```
 [from-gsm]
-exten => _[+0-9].,1,Set(TO_NUMBER=${PJSIP_HEADER(read,X-GSM-To)})
- same => n,Set(FROM_NUMBER=${PJSIP_HEADER(read,X-GSM-From)})
- same => n,Stasis(gsm2sip,inbound,${TO_NUMBER},${FROM_NUMBER},${CHANNEL(endpoint)})
+exten => _[+0-9].,1,Set(toNumber=${PJSIP_HEADER(read,X-GSM-To)})
+ same => n,Set(fromNumber=${PJSIP_HEADER(read,X-GSM-From)})
+ same => n,Stasis(gsm2sip,inbound,${toNumber},${fromNumber},${CHANNEL(endpoint)})
  same => n,Hangup()
 ```
 
@@ -170,8 +170,8 @@ exten => _[+0-9].,1,Set(TO_NUMBER=${PJSIP_HEADER(read,X-GSM-To)})
 
 ```
 API -> ARI POST /channels
-     Channel = PJSIP/<E164>@<gateway sip_user>
-     Variables: X-GSM-From=<SIM>, X-GSM-To=<E164>, extra_headers
+     Channel = PJSIP/<E164>@<gateway.sipUser>
+     Variables: X-GSM-From=<SIM>, X-GSM-To=<E164>, extraHeaders
 GSM2SIP dials the GSM number
 ```
 
@@ -185,8 +185,19 @@ inbound : GSM2SIP --MESSAGE--> Asterisk [sms-sink] -> ARI TextMessageReceived ->
 outbound: API -> ARI PUT /endpoints/sendMessage -> MESSAGE with X-SMS-* variables
 ```
 
-Inbound SMS arrives through the endpoint subscription (`endpoint:PJSIP/<sip_user>`)
-and is de-duplicated on `(src, dst, body)`; no per-device `message_context` is needed.
+Inbound SMS arrives through the endpoint subscription (`endpoint:PJSIP/<gateway.sipUser>`)
+and is de-duplicated on the message's `fromNumber`, `toNumber` and `body`; no per-device
+`message_context` is needed.
+
+### 6.5 Bot dial string
+
+```
+websocket: WebSocket/<targetUri>/c(slin16)v(callId=<uuid>,toNumber=<E164>,fromNumber=<E164>,gateway=PJSIP/<endpoint>[,extraHeaders=<k=v,...>])
+sip      : <targetUri> verbatim
+```
+
+chan_websocket exposes each `v()` pair as a media WebSocket query parameter, so the bot
+reads `callId`, `toNumber`, `fromNumber`, `gateway` and `extraHeaders`.
 
 ---
 
@@ -218,25 +229,25 @@ These rows are read by the control API at call time; changing them needs
 
 ## 8. Control API
 
-Plivo-shaped, minimal. `X-API-Key` required except on `/health`; JSON is
-snake_case; OpenAPI at `/docs`.
+Plivo-shaped, minimal. `X-API-Key` required except on `/health`; JSON and
+TypeScript use camelCase, DB columns snake_case; OpenAPI at `/docs`.
 
 ```
-GET    /health                        {status, db, ari, ari_events}
+GET    /health                        {status, db, ari, ariEvents}
 
-POST   /v1/gateways                   {name, sip_user, sip_password, host?}
+POST   /v1/gateways                   {name, sipUser, sipPassword, host?}
 GET    /v1/gateways
 GET    /v1/gateways/{id}
-PATCH  /v1/gateways/{id}              {sip_password?, host?|null, enabled?}
+PATCH  /v1/gateways/{id}              {sipPassword?, host?|null, enabled?}
 DELETE /v1/gateways/{id}
 
-POST   /v1/numbers                    {msisdn, gateway_id, application_id?}
-GET    /v1/numbers?gateway_id=
+POST   /v1/numbers                    {msisdn, gatewayId, applicationId?}
+GET    /v1/numbers?gatewayId=
 GET    /v1/numbers/{msisdn}
-PATCH  /v1/numbers/{msisdn}           {application_id?|null, enabled?}
+PATCH  /v1/numbers/{msisdn}           {applicationId?|null, enabled?}
 DELETE /v1/numbers/{msisdn}
 
-POST   /v1/applications               {name, target_type, target_uri, webhook_url?, extra_headers?}
+POST   /v1/applications               {name, targetType, targetUri, webhookUrl?, extraHeaders?}
 GET    /v1/applications
 GET    /v1/applications/{id}
 PATCH  /v1/applications/{id}
@@ -245,12 +256,12 @@ GET    /v1/applications/{id}/routes
 POST   /v1/applications/{id}/routes   {msisdn, direction}
 DELETE /v1/applications/{id}/routes?msisdn=&direction=
 
-POST   /v1/calls                      {from, to, application_id, extra_headers?}
+POST   /v1/calls                      {fromNumber, toNumber, applicationId, extraHeaders?}
 GET    /v1/calls?limit=&status=
 GET    /v1/calls/{uuid}
-POST   /v1/calls/{uuid}               {action: "hangup" | "transfer", application_id?}
+POST   /v1/calls/{uuid}               {action: "hangup" | "transfer", applicationId?}
 
-POST   /v1/messages                   {src, dst, text, application_id?}
+POST   /v1/messages                   {fromNumber, toNumber, text, applicationId?}
 GET    /v1/messages?direction=&limit=
 GET    /v1/messages/{uuid}
 ```
@@ -274,7 +285,7 @@ applications(id, name, target_type, target_uri, webhook_url, extra_headers,
 routes(application_id, msisdn, direction)        -- authorization (inbound|outbound|both)
 calls(uuid, direction, from_number, to_number, sim, gateway_id, application_id,
       status, hangup_cause, hangup_source, started_at, answered_at, ended_at)
-messages(uuid, direction, src, dst, body, status, parts, error, gateway_id,
+messages(uuid, direction, from_number, to_number, body, status, parts, error, gateway_id,
          application_id, created_at, updated_at)
 ```
 
@@ -309,7 +320,7 @@ GSM2SIPTelephony/
         app.module.ts
         config/configuration.ts   # typed AppConfig
         database/                 # Nest DatabaseModule (pool + migration check)
-        common/                   # API-key guard, snake-case interceptor, shared utils
+        common/                   # API-key guard, shared utils
         modules/
           ari/                    # REST client + event websocket
           gateways/ numbers/ applications/
@@ -371,9 +382,9 @@ GSM2SIPTelephony/
   The e2e boots the full `AppModule` (real DI graph) against real Postgres and
   a fake ARI that mirrors the Asterisk ARI contract (Basic auth, status codes,
   channel/bridge state, response shapes).
-- Live stack: `docker compose up -d --build` → `GET /health` reports
-  db/ari/ari_events; PJSIP Realtime provisions endpoints; inbound and outbound
-  calls carry media; SMS is sent/received with delivery reports.
+- Live stack: `docker compose up -d --build` → `GET /health` returns
+  `{"status":"ok","db":true,"ari":true,"ariEvents":true}`; PJSIP Realtime provisions endpoints;
+  inbound and outbound calls carry media; SMS is sent/received with delivery reports.
 
 ---
 

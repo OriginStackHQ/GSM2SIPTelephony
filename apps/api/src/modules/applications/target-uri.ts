@@ -5,12 +5,12 @@ const PATTERNS: Record<TargetType, RegExp> = {
   sip: /^PJSIP\/\S+$/,
 };
 
-/** `target_uri` must match the application's `target_type`. */
+/** `targetUri` must match the application's `targetType`. */
 export const isValidTargetUri = (type: TargetType, uri: string) =>
   PATTERNS[type].test(uri);
 
 export const TARGET_URI_HINT: Record<TargetType, string> = {
   websocket:
-    "target_uri must be a websocket_client.conf section name, e.g. pipecat",
-  sip: "target_uri must be a PJSIP dial string, e.g. PJSIP/2000",
+    "targetUri must be a websocket_client.conf section name, e.g. pipecat",
+  sip: "targetUri must be a PJSIP dial string, e.g. PJSIP/2000",
 };

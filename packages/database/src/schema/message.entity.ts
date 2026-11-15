@@ -25,8 +25,8 @@ export const messages = pgTable(
     direction: varchar("direction", { length: 8 })
       .$type<MessageDirection>()
       .notNull(),
-    src: varchar("src", { length: 40 }).notNull(),
-    dst: varchar("dst", { length: 40 }).notNull(),
+    fromNumber: varchar("from_number", { length: 40 }).notNull(),
+    toNumber: varchar("to_number", { length: 40 }).notNull(),
     body: text("body").notNull(),
     status: varchar("status", { length: 16 }).$type<MessageStatus>().notNull(),
     parts: integer("parts"),

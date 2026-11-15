@@ -50,11 +50,12 @@ export class CallsService {
    * once the remote party answers, and CallEventsService then attaches the application.
    */
   async create(dto: CreateCallDto) {
-    const app = await this.apps.get(dto.application_id);
+    const app = await this.apps.get(dto.applicationId);
     if (!app.enabled) throw new BadRequestException("application is disabled");
 
-    const row = await findNumberWithGateway(this.db, dto.from);
-    if (!row) throw new BadRequestException(`${dto.from} is not a known SIM`);
+    const row = await findNumberWithGateway(this.db, dto.fromNumber);
+    if (!row)
+      throw new BadRequestException(`${dto.fromNumber} is not a known SIM`);
     const { number: num, gateway } = row;
     if (!num.enabled || !gateway.enabled)
       throw new ConflictException("SIM or its gateway is disabled");
@@ -68,9 +69,9 @@ export class CallsService {
       await this.db.insert(calls).values({
         uuid: callUuid,
         direction: "outbound",
-        fromNumber: dto.from,
-        toNumber: dto.to,
-        sim: dto.from,
+        fromNumber: dto.fromNumber,
+        toNumber: dto.toNumber,
+        sim: dto.fromNumber,
         gatewayId: num.gatewayId,
         applicationId: app.id,
         status: "queued",
@@ -87,27 +88,27 @@ export class CallsService {
       appChannelId: `app-${callUuid}`,
       application: app,
       gateway,
-      fromNumber: dto.from,
-      toNumber: dto.to,
+      fromNumber: dto.fromNumber,
+      toNumber: dto.toNumber,
       answered: false,
       ended: false,
-      extraHeaders: dto.extra_headers ?? app.extraHeaders ?? null,
+      extraHeaders: dto.extraHeaders ?? app.extraHeaders ?? null,
     };
     this.sessions.add(session);
     this.webhooks.emit(app.webhookUrl, "call.initiated", await this.get(callUuid));
 
     try {
       await this.ari.originate({
-        endpoint: buildGsmDial(dto.to, gateway.sipUser),
+        endpoint: buildGsmDial(dto.toNumber, gateway.sipUser),
         app: this.ari.app,
         appArgs: `outbound,${callUuid}`,
-        callerId: dto.from,
+        callerId: dto.fromNumber,
         timeout: RING_TIMEOUT_S,
         channelId: session.gsmChannelId,
         // The gateway answers 488 unless BOTH headers are present and +E.164 (CallOrchestrator.kt).
         variables: {
-          "PJSIP_HEADER(add,X-GSM-From)": dto.from,
-          "PJSIP_HEADER(add,X-GSM-To)": dto.to,
+          "PJSIP_HEADER(add,X-GSM-From)": dto.fromNumber,
+          "PJSIP_HEADER(add,X-GSM-To)": dto.toNumber,
         },
       });
     } catch (e) {
@@ -162,9 +163,9 @@ export class CallsService {
     // transfer: swap the application leg, keep the GSM leg and bridge.
     if (!session.answered || !session.bridgeId)
       throw new ConflictException("call is not bridged yet");
-    const applicationId = dto.application_id;
+    const applicationId = dto.applicationId;
     if (!applicationId)
-      throw new BadRequestException("application_id is required for transfer");
+      throw new BadRequestException("applicationId is required for transfer");
     const target = await this.apps.get(applicationId);
     if (!target.enabled)
       throw new BadRequestException("target application is disabled");

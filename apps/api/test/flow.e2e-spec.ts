@@ -109,8 +109,8 @@ d("control plane flow", () => {
   it("M5: creating a gateway provisions ps_* rows and subscribes to its endpoint; the password is never returned", async () => {
     const r = await api("POST", "/v1/gateways", {
       name: "gsm-1",
-      sip_user: "1001",
-      sip_password: "Gate1001PassWord",
+      sipUser: "1001",
+      sipPassword: "Gate1001PassWord",
     });
     expect(r.status).toBe(201);
     expect(JSON.stringify(r.body)).not.toMatch(/Gate1001PassWord/);
@@ -154,8 +154,8 @@ d("control plane flow", () => {
       (
         await api("POST", "/v1/gateways", {
           name: "x",
-          sip_user: "1002",
-          sip_password: "short",
+          sipUser: "1002",
+          sipPassword: "short",
         })
       ).status,
     ).toBe(400);
@@ -163,8 +163,8 @@ d("control plane flow", () => {
       (
         await api("POST", "/v1/gateways", {
           name: "gsm-1",
-          sip_user: "1009",
-          sip_password: "Gate1001PassWord",
+          sipUser: "1009",
+          sipPassword: "Gate1001PassWord",
         })
       ).status,
     ).toBe(409);
@@ -175,7 +175,7 @@ d("control plane flow", () => {
       (
         await api("PATCH", `/v1/gateways/${gatewayId}`, {
           host: "10.1.2.0/24",
-          sip_password: "Gate1001NewPassWord",
+          sipPassword: "Gate1001NewPassWord",
         })
       ).status,
     ).toBe(200);
@@ -207,7 +207,7 @@ d("control plane flow", () => {
 
     // restore the password the other tests were created with
     await api("PATCH", `/v1/gateways/${gatewayId}`, {
-      sip_password: "Gate1001PassWord",
+      sipPassword: "Gate1001PassWord",
     });
   });
 
@@ -215,15 +215,15 @@ d("control plane flow", () => {
   it("creates applications and numbers; enforces strict E.164 and validates targets", async () => {
     const a = await api("POST", "/v1/applications", {
       name: "ivr",
-      target_type: "websocket",
-      target_uri: "pipecat",
-      webhook_url: "https://127.0.0.1:9/hook",
-      extra_headers: "agentType=sales,language=es",
+      targetType: "websocket",
+      targetUri: "pipecat",
+      webhookUrl: "https://127.0.0.1:9/hook",
+      extraHeaders: "agentType=sales,language=es",
     });
     const b = await api("POST", "/v1/applications", {
       name: "support",
-      target_type: "sip",
-      target_uri: "PJSIP/2000",
+      targetType: "sip",
+      targetUri: "PJSIP/2000",
     });
     expect([a.status, b.status]).toEqual([201, 201]);
     appA = a.body.id;
@@ -232,8 +232,8 @@ d("control plane flow", () => {
       (
         await api("POST", "/v1/applications", {
           name: "bad",
-          target_type: "sip",
-          target_uri: "sip:x@y",
+          targetType: "sip",
+          targetUri: "sip:x@y",
         })
       ).status,
     ).toBe(400);
@@ -244,7 +244,7 @@ d("control plane flow", () => {
       (
         await api("POST", "/v1/numbers", {
           msisdn: "9876543210",
-          gateway_id: gatewayId,
+          gatewayId: gatewayId,
         })
       ).status,
     ).toBe(400);
@@ -252,8 +252,8 @@ d("control plane flow", () => {
       (
         await api("POST", "/v1/numbers", {
           msisdn: SIM,
-          gateway_id: gatewayId,
-          application_id: appA,
+          gatewayId: gatewayId,
+          applicationId: appA,
         })
       ).status,
     ).toBe(201);
@@ -261,7 +261,7 @@ d("control plane flow", () => {
       (
         await api("POST", "/v1/numbers", {
           msisdn: SIM2,
-          gateway_id: gatewayId,
+          gatewayId: gatewayId,
         })
       ).status,
     ).toBe(201);
@@ -282,7 +282,7 @@ d("control plane flow", () => {
       "app leg originate",
     );
     expect(orig.query.endpoint).toMatch(
-      /^WebSocket\/pipecat\/c\(slin16\)v\(call_id=.+,to_number=%2B919876543210,from_number=%2B14155550100,from=PJSIP%2F1001,extra_headers=agentType%3Dsales%2Clanguage%3Des\)$/,
+      /^WebSocket\/pipecat\/c\(slin16\)v\(callId=.+,toNumber=%2B919876543210,fromNumber=%2B14155550100,gateway=PJSIP%2F1001,extraHeaders=agentType%3Dsales%2Clanguage%3Des\)$/,
     );
     expect(orig.query.appArgs).toMatch(/^app-leg,/);
     expect(ari.find("POST", /channels\/gsm-in-1\/ring/)).toHaveLength(1);
@@ -331,14 +331,14 @@ d("control plane flow", () => {
     }, "completed");
     expect(c).toMatchObject({
       direction: "inbound",
-      from_number: CALLER,
-      to_number: SIM,
+      fromNumber: CALLER,
+      toNumber: SIM,
       sim: SIM,
-      hangup_cause: 16,
-      hangup_source: "gsm",
+      hangupCause: 16,
+      hangupSource: "gsm",
     });
-    expect(c.answered_at).toBeTruthy();
-    expect(c.ended_at).toBeTruthy();
+    expect(c.answeredAt).toBeTruthy();
+    expect(c.endedAt).toBeTruthy();
     expect(ari.find("DELETE", /^\/bridges\//).length).toBeGreaterThan(0);
   });
 
@@ -355,7 +355,7 @@ d("control plane flow", () => {
     );
     expect(del.query.reason_code).toBe("21");
     const calls = (await api("GET", "/v1/calls?status=failed")).body;
-    expect(calls.some((c: any) => c.hangup_source === "unrouted")).toBe(true);
+    expect(calls.some((c: any) => c.hangupSource === "unrouted")).toBe(true);
   });
 
   // ---------------------------------------------------------------- M6 rebinding
@@ -363,7 +363,7 @@ d("control plane flow", () => {
     expect(
       (
         await api("PATCH", `/v1/numbers/${encodeURIComponent(SIM)}`, {
-          application_id: appB,
+          applicationId: appB,
         })
       ).status,
     ).toBe(200);
@@ -406,7 +406,7 @@ d("control plane flow", () => {
     };
     ari.calls.length = 0;
     await api("PATCH", `/v1/numbers/${encodeURIComponent(SIM)}`, {
-      application_id: appA,
+      applicationId: appA,
     });
     ari.emit({
       type: "StasisStart",
@@ -426,10 +426,10 @@ d("control plane flow", () => {
   it("M3: outbound call dials through the chosen SIM with BOTH X-GSM headers, then bridges the application", async () => {
     ari.calls.length = 0;
     const r = await api("POST", "/v1/calls", {
-      from: SIM,
-      to: CALLER,
-      application_id: appA,
-      extra_headers: "campaign=spring",
+      fromNumber: SIM,
+      toNumber: CALLER,
+      applicationId: appA,
+      extraHeaders: "campaign=spring",
     });
     expect(r.status).toBe(201);
     outUuid = r.body.uuid;
@@ -462,7 +462,7 @@ d("control plane flow", () => {
       "app leg originate",
     );
     expect(leg.query.endpoint).toContain("WebSocket/pipecat/");
-    expect(leg.query.endpoint).toContain("extra_headers=campaign%3Dspring"); // per-call override wins
+    expect(leg.query.endpoint).toContain("extraHeaders=campaign%3Dspring"); // per-call override wins
     expect(leg.query.channelId).toBe(`app-${outUuid}`);
     ari.emit({
       type: "StasisStart",
@@ -487,7 +487,7 @@ d("control plane flow", () => {
       (
         await api("POST", `/v1/calls/${outUuid}`, {
           action: "transfer",
-          application_id: appB,
+          applicationId: appB,
         })
       ).status,
     ).toBe(200);
@@ -515,7 +515,7 @@ d("control plane flow", () => {
     await new Promise((r) => setTimeout(r, 150));
     const c = (await api("GET", `/v1/calls/${outUuid}`)).body;
     expect(c.status).toBe("in-progress");
-    expect(c.application_id).toBe(appB);
+    expect(c.applicationId).toBe(appB);
   });
 
   it("hangup via API completes the call and tears both legs down", async () => {
@@ -533,9 +533,9 @@ d("control plane flow", () => {
   it("outbound busy is recorded as busy", async () => {
     ari.calls.length = 0;
     const r = await api("POST", "/v1/calls", {
-      from: SIM2,
-      to: CALLER,
-      application_id: appB,
+      fromNumber: SIM2,
+      toNumber: CALLER,
+      applicationId: appB,
     }); // SIM2 has no app: not authorised yet
     expect(r.status).toBe(403);
     await api("POST", `/v1/applications/${appB}/routes`, {
@@ -543,9 +543,9 @@ d("control plane flow", () => {
       direction: "outbound",
     });
     const ok = await api("POST", "/v1/calls", {
-      from: SIM2,
-      to: CALLER,
-      application_id: appB,
+      fromNumber: SIM2,
+      toNumber: CALLER,
+      applicationId: appB,
     });
     expect(ok.status).toBe(201);
     const chan = ari.find("POST", /^\/channels$/)[0].query.channelId;
@@ -566,18 +566,18 @@ d("control plane flow", () => {
     expect(
       (
         await api("POST", "/v1/calls", {
-          from: "123",
-          to: CALLER,
-          application_id: appA,
+          fromNumber: "123",
+          toNumber: CALLER,
+          applicationId: appA,
         })
       ).status,
     ).toBe(400);
     expect(
       (
         await api("POST", "/v1/calls", {
-          from: "+10000000001",
-          to: CALLER,
-          application_id: appA,
+          fromNumber: "+10000000001",
+          toNumber: CALLER,
+          applicationId: appA,
         })
       ).status,
     ).toBe(400); // unknown SIM
@@ -612,8 +612,8 @@ d("control plane flow", () => {
     );
     expect(m).toMatchObject({
       direction: "inbound",
-      src: CALLER,
-      dst: SIM,
+      fromNumber: CALLER,
+      toNumber: SIM,
       status: "received",
       parts: 1,
       body: "hello \u0928\u092e\u0938\u094d\u0924\u0947",
@@ -629,8 +629,8 @@ d("control plane flow", () => {
   it("M4: outbound SMS goes out as MESSAGE with X-SMS-* headers; delivery reports advance (never regress) the status", async () => {
     ari.calls.length = 0;
     const r = await api("POST", "/v1/messages", {
-      src: SIM,
-      dst: CALLER,
+      fromNumber: SIM,
+      toNumber: CALLER,
       text: "hi there",
     });
     expect(r.status).toBe(202);
@@ -679,7 +679,7 @@ d("control plane flow", () => {
     const staleId = "11111111-1111-4111-8111-111111111111";
     const freshId = "22222222-2222-4222-8222-222222222222";
     await q(
-      `INSERT INTO messages (uuid, direction, src, dst, body, status, created_at, updated_at)
+      `INSERT INTO messages (uuid, direction, from_number, to_number, body, status, created_at, updated_at)
        VALUES ($1, 'outbound', $2, $3, 'stale', 'queued', now() - interval '26 hours', now()),
               ($4, 'outbound', $2, $3, 'fresh', 'queued', now(), now())`,
       [staleId, SIM, CALLER, freshId],
@@ -701,8 +701,8 @@ d("control plane flow", () => {
     expect(
       (
         await api("POST", "/v1/messages", {
-          src: "+10000000001",
-          dst: CALLER,
+          fromNumber: "+10000000001",
+          toNumber: CALLER,
           text: "x",
         })
       ).status,
@@ -710,10 +710,10 @@ d("control plane flow", () => {
     expect(
       (
         await api("POST", "/v1/messages", {
-          src: SIM,
-          dst: CALLER,
+          fromNumber: SIM,
+          toNumber: CALLER,
           text: "x",
-          application_id: appB,
+          applicationId: appB,
         })
       ).status,
     ).toBe(403); // appB: only SIM2 outbound
@@ -745,8 +745,8 @@ d("control plane flow", () => {
       "SIM discovered",
     );
     const g = (await api("GET", `/v1/gateways/${gatewayId}`)).body;
-    expect(g.device_info["x-gw-model"]).toBe("Pixel 6");
-    expect(g.last_announced_at).toBeTruthy();
+    expect(g.deviceInfo["x-gw-model"]).toBe("Pixel 6");
+    expect(g.lastAnnouncedAt).toBeTruthy();
   });
 
   // ---------------------------------------------------------------- restart safety

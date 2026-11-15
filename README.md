@@ -66,15 +66,15 @@ and returns 503 unless Postgres, ARI REST and the ARI event WebSocket are all re
 Quick start:
 
 ```
-POST /v1/gateways      {"name":"gsm-1","sip_user":"1001","sip_password":"<12+ chars>","host":"<phone IP or CIDR>"}
-POST /v1/applications  {"name":"bot","target_type":"websocket","target_uri":"pipecat","extra_headers":"agentType=sales,language=es"}   # section in websocket_client.conf
-POST /v1/numbers       {"msisdn":"+919876543210","gateway_id":"<id>","application_id":"<id>"}
-POST /v1/calls         {"from":"+919876543210","to":"+14155550100","application_id":"<id>"}
-POST /v1/messages      {"src":"+919876543210","dst":"+14155550100","text":"hi"}
+POST /v1/gateways      {"name":"gsm-1","sipUser":"1001","sipPassword":"<12+ chars>","host":"<phone IP or CIDR>"}
+POST /v1/applications  {"name":"bot","targetType":"websocket","targetUri":"pipecat","extraHeaders":"agentType=sales,language=es"}   # section in websocket_client.conf
+POST /v1/numbers       {"msisdn":"+919876543210","gatewayId":"<id>","applicationId":"<id>"}
+POST /v1/calls         {"fromNumber":"+919876543210","toNumber":"+14155550100","applicationId":"<id>"}
+POST /v1/messages      {"fromNumber":"+919876543210","toNumber":"+14155550100","text":"hi"}
 ```
 
 SIMs are also auto-created from the gateway's `X-GW-Number-N` announcement after it registers.
-Webhooks go to the application's `webhook_url`, signed with HMAC-SHA256 in
+Webhooks go to the application's `webhookUrl`, signed with HMAC-SHA256 in
 `X-GSM2SIP-Signature`. Calls: `call.initiated`, `call.ringing`, `call.answered`,
 `call.completed`, `call.busy`, `call.no_answer`, `call.failed`, `call.canceled`
 (a terminal call emits exactly one of the five terminal events).
@@ -82,25 +82,29 @@ Outbound `call.ringing` fires when Asterisk accepts the originate (this gateway 
 no SIP `180`); inbound uses the real ARI `Ring` state.
 SMS: `message.initiated`, `message.sent`, `message.submitted`, `message.delivered`,
 `message.undelivered`, `message.failed`, `message.received`. The payload is
-`{id, event, at, data}`, where `data` uses the same snake_case fields as the REST API
+`{id, event, at, data}`, where `data` uses the same fields as the REST API
 and `id` is repeated in `X-GSM2SIP-Event-Id` (one id per event, reused by retries). Delivery
 retries with backoff on network errors, 5xx, 408 and 429; other 4xx responses are not retried.
 Delivery is in-memory, so events in flight when the API restarts are lost (an outbox table
 would be needed to close that gap).
 
-Point the GSM2SIP app at: server = this host, user = `sip_user`, password = `sip_password`.
+Point the GSM2SIP app at: server = this host, user = `sipUser`, password = `sipPassword`.
 
 ## Bot context (Plivo-compatible)
 
-`applications.extra_headers` (and the optional per-call override on `POST /v1/calls`) uses
+The application's `extraHeaders` (and the optional per-call override on `POST /v1/calls`) uses
 Plivo's `key1=value1,key2=value2` format. The application leg receives it as the
-`extra_headers` variable; chan_websocket appends it to the media WebSocket query string, e.g.
-`?call_id=...&extra_headers=agentType%3Dsales`. On Plivo the same string maps to Start Stream
-`extraHeaders`, where the bot reads it from the `start` event's `extra_headers`.
+`extraHeaders` variable; chan_websocket appends it to the media WebSocket query string, e.g.
+`?callId=...&extraHeaders=agentType%3Dsales`. Plivo's own Start Stream payload calls this
+field `extraHeaders` too, so the bot reads the same key on either platform.
+
+Every application leg also carries `callId`, `toNumber`, `fromNumber`, and `gateway`
+(the `PJSIP/<endpoint>` the call arrived on); chan_websocket exposes each `v()` pair as a
+media WebSocket query parameter.
 
 ### Large context (e-commerce, CRM, ...)
 
-`extra_headers` is capped at **1000 characters** by the API — well below Plivo's 4 KB
+`extraHeaders` is capped at **1000 characters** by the API — well below Plivo's 4 KB
 WebSocket payload limit — so it is for **small metadata only**. Do not send orders,
 addresses, carts, or any large/PII payload through it (the value appears in Asterisk and
 Plivo logs).
@@ -109,7 +113,7 @@ Recommended pattern (matches Pipecat/Plivo guidance): pass an identifier and let
 fetch the full context from your own API before the LLM starts.
 
 ```
-e-commerce backend --POST /v1/calls (extra_headers=customer_id=...)--> control plane
+e-commerce backend --POST /v1/calls (extraHeaders=customerId=...)--> control plane
                                                                            |
                                                                      media WebSocket
                                                                            v
@@ -119,16 +123,16 @@ e-commerce backend --POST /v1/calls (extra_headers=customer_id=...)--> control p
 ```jsonc
 // POST /v1/calls
 {
-  "from": "+919876543210",
-  "to": "+14155550100",
-  "application_id": "<id>",
-  "extra_headers": "customer_id=12345", // or a short-lived signed token
+  "fromNumber": "+919876543210",
+  "toNumber": "+14155550100",
+  "applicationId": "<id>",
+  "extraHeaders": "customerId=12345", // or a short-lived signed token
 }
 ```
 
-- **Outbound**: the bot reads `customer_id` (or the token) from its `extra_headers` media
+- **Outbound**: the bot reads `customerId` (or the token) from its `extraHeaders` media
   WebSocket parameter, then fetches the full context asynchronously (`httpx.AsyncClient` etc.).
-- **Inbound**: the bot uses `from_number` / `call_id` (already in the dial variables) to look
+- **Inbound**: the bot uses `fromNumber` / `callId` (already in the dial variables) to look
   the customer up.
 - **Security**: prefer a short-lived signed token over a raw id; protect the internal
   context API with a shared secret or private networking; keep PII out of the phone leg.
@@ -163,6 +167,6 @@ delivery reports, and deleting a gateway removes its `ps_*` rows.
 
 - Gateways are identified by **source IP** (the app sends `From: +E.164`, so username matching fails). Two phones behind one NAT/Docker bridge IP cannot be told apart; give each its own IP/CIDR in `host`. On Docker Desktop the phone's packets arrive from the bridge gateway (`172.18.0.1`), so match the bridge subnet (`172.18.0.0/16`, the `DEFAULT_GATEWAY_MATCH` default), not the phone's LAN address.
 - Live-call state is in memory; a control restart marks in-flight calls `failed`.
-- `sip_password` is stored in clear text (Asterisk digest auth needs it or an MD5 credential).
+- `sipPassword` is stored in clear text (Asterisk digest auth needs it or an MD5 credential).
 - `websocket` applications reference sections of `websocket_client.conf`; adding a new one needs a conf edit + reload.
 - Docker Desktop on Windows NATs UDP/RTP; a phone on the LAN may need host networking or a Linux host for audio.

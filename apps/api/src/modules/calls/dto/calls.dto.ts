@@ -4,16 +4,16 @@ import { e164 } from "../../../common/utils/e164.js";
 
 export const createCallSchema = z.strictObject({
   /** The SIM (+E.164) to dial out through. */
-  from: e164,
+  fromNumber: e164,
   /** Destination number (+E.164). */
-  to: e164,
-  application_id: z.uuid(),
+  toNumber: e164,
+  applicationId: z.uuid(),
 
   /**
    * Optional per-call override of the application's bot context, in Plivo's
    * `key1=value1,key2=value2` format. Applies only to this call.
    */
-  extra_headers: z.string().max(1000).optional(),
+  extraHeaders: z.string().max(1000).optional(),
 });
 
 export class CreateCallDto extends createZodDto(createCallSchema) {}
@@ -23,14 +23,14 @@ export const callActionSchema = z
     action: z.enum(["hangup", "transfer"]),
 
     /** Required for "transfer": the application that takes over the live call. */
-    application_id: z.uuid().optional(),
+    applicationId: z.uuid().optional(),
   })
   .superRefine((v, ctx) => {
-    if (v.action === "transfer" && !v.application_id)
+    if (v.action === "transfer" && !v.applicationId)
       ctx.addIssue({
         code: "custom",
-        path: ["application_id"],
-        message: "application_id is required for transfer",
+        path: ["applicationId"],
+        message: "applicationId is required for transfer",
       });
   });
 

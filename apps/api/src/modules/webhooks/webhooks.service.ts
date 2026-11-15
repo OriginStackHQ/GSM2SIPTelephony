@@ -1,7 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { createHmac, randomUUID } from "crypto";
-import { toSnake } from "../../common/interceptors/snake-case.interceptor.js";
 import { AppConfig } from "../../config/configuration.js";
 
 export type WebhookEvent =
@@ -22,7 +21,7 @@ export type WebhookEvent =
   | "message.received";
 
 /**
- * Fire-and-forget JSON POST to an application's webhook_url, HMAC-SHA256 signed
+ * Fire-and-forget JSON POST to an application's webhookUrl, HMAC-SHA256 signed
  * in `X-GSM2SIP-Signature` (hex of the raw body). 3 attempts, 1 s / 4 s backoff.
  * Each event gets one `id` that is reused by every retry attempt, so consumers
  * can dedupe at-least-once delivery.
@@ -55,7 +54,7 @@ export class WebhooksService {
       id,
       event,
       at: new Date().toISOString(),
-      data: toSnake(data),
+      data,
     });
     const headers: Record<string, string> = {
       "Content-Type": "application/json",

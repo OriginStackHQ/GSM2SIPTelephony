@@ -109,15 +109,16 @@ export class MessagesService implements OnApplicationBootstrap {
 
   /** PLAN §6.4: SIP MESSAGE to the gateway; X-SMS-Id lets its delivery reports refer back to this row. */
   async send(dto: SendMessageDto) {
-    const row = await findNumberWithGateway(this.db, dto.src);
-    if (!row) throw new BadRequestException(`${dto.src} is not a known SIM`);
+    const row = await findNumberWithGateway(this.db, dto.fromNumber);
+    if (!row)
+      throw new BadRequestException(`${dto.fromNumber} is not a known SIM`);
     const { number: num, gateway } = row;
     if (!num.enabled || !gateway.enabled)
       throw new BadRequestException("SIM or its gateway is disabled");
 
-    if (dto.application_id) {
-      await this.apps.get(dto.application_id);
-      if (!(await this.apps.canUseForOutbound(dto.application_id, num)))
+    if (dto.applicationId) {
+      await this.apps.get(dto.applicationId);
+      if (!(await this.apps.canUseForOutbound(dto.applicationId, num)))
         throw new ForbiddenException(
           "application is not authorised to send from this SIM",
         );
@@ -127,23 +128,23 @@ export class MessagesService implements OnApplicationBootstrap {
     await this.db.insert(messages).values({
       uuid,
       direction: "outbound",
-      src: dto.src,
-      dst: dto.dst,
+      fromNumber: dto.fromNumber,
+      toNumber: dto.toNumber,
       body: dto.text,
       status: "queued",
       gatewayId: num.gatewayId,
-      applicationId: dto.application_id ?? num.applicationId,
+      applicationId: dto.applicationId ?? num.applicationId,
     });
     await this.notify(await this.get(uuid), "message.initiated");
     try {
       await this.ari.sendMessage({
         to: `pjsip:${gateway.sipUser}`,
-        from: `sip:${dto.src}@${this.sipHost}`,
+        from: `sip:${dto.fromNumber}@${this.sipHost}`,
         body: dto.text,
         variables: {
           "X-SMS-Id": uuid,
-          "X-SMS-From": dto.src,
-          "X-SMS-To": dto.dst,
+          "X-SMS-From": dto.fromNumber,
+          "X-SMS-To": dto.toNumber,
         },
       });
     } catch (e) {
@@ -244,9 +245,9 @@ export class MessagesService implements OnApplicationBootstrap {
     body: string,
     h: Record<string, string>,
   ) {
-    const src = h["x-sms-from"];
-    const dst = h["x-sms-to"];
-    if (!isE164(src) || !isE164(dst))
+    const fromNumber = h["x-sms-from"];
+    const toNumber = h["x-sms-to"];
+    if (!isE164(fromNumber) || !isE164(toNumber))
       return void this.log.warn(
         `dropping MESSAGE without +E.164 X-SMS-From/To (from ${sipUser})`,
       );
@@ -266,7 +267,7 @@ export class MessagesService implements OnApplicationBootstrap {
       })
       .from(numbers)
       .innerJoin(gateways, eq(numbers.gatewayId, gateways.id))
-      .where(eq(numbers.msisdn, dst))
+      .where(eq(numbers.msisdn, toNumber))
       .limit(1);
     if (
       !num ||
@@ -275,7 +276,7 @@ export class MessagesService implements OnApplicationBootstrap {
       num.sipUser !== sipUser
     ) {
       this.log.warn(
-        `dropping MESSAGE to ${dst} from ${sipUser}: ` +
+        `dropping MESSAGE to ${toNumber} from ${sipUser}: ` +
           "SIM or gateway is unknown, disabled, or belongs to another gateway",
       );
       return;
@@ -286,8 +287,8 @@ export class MessagesService implements OnApplicationBootstrap {
       .values({
         uuid: id,
         direction: "inbound",
-        src,
-        dst,
+        fromNumber,
+        toNumber,
         body,
         status: "received",
         parts: parseParts(h["x-sms-parts"]),

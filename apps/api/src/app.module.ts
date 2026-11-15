@@ -1,11 +1,10 @@
 import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
-import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
+import { APP_GUARD } from "@nestjs/core";
 import { EventEmitterModule } from "@nestjs/event-emitter";
 import { ScheduleModule } from "@nestjs/schedule";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 import { ApiKeyGuard } from "./common/guards/api-key.guard.js";
-import { SnakeCaseInterceptor } from "./common/interceptors/snake-case.interceptor.js";
 import configuration from "./config/configuration.js";
 import { DatabaseModule } from "./database/database.module.js";
 import { ApplicationsModule } from "./modules/applications/applications.module.js";
@@ -40,7 +39,6 @@ import { WebhooksModule } from "./modules/webhooks/webhooks.module.js";
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: ApiKeyGuard },
-    { provide: APP_INTERCEPTOR, useClass: SnakeCaseInterceptor },
   ],
 })
 export class AppModule {}

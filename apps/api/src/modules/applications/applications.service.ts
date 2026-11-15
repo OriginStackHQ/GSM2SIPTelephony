@@ -35,10 +35,10 @@ export class ApplicationsService {
         .insert(applications)
         .values({
           name: dto.name,
-          targetType: dto.target_type,
-          targetUri: dto.target_uri,
-          webhookUrl: dto.webhook_url ?? null,
-          extraHeaders: dto.extra_headers ?? null,
+          targetType: dto.targetType,
+          targetUri: dto.targetUri,
+          webhookUrl: dto.webhookUrl ?? null,
+          extraHeaders: dto.extraHeaders ?? null,
         })
         .returning();
       return app;
@@ -69,15 +69,15 @@ export class ApplicationsService {
     const app = await this.get(id);
     const patch: Partial<NewApplication> = { updatedAt: new Date() };
     if (dto.name !== undefined) patch.name = dto.name;
-    if (dto.target_uri !== undefined) {
-      if (!isValidTargetUri(app.targetType, dto.target_uri))
+    if (dto.targetUri !== undefined) {
+      if (!isValidTargetUri(app.targetType, dto.targetUri))
         throw new BadRequestException(
-          `invalid target_uri for ${app.targetType}`,
+          `invalid targetUri for ${app.targetType}`,
         );
-      patch.targetUri = dto.target_uri;
+      patch.targetUri = dto.targetUri;
     }
-    if (dto.webhook_url !== undefined) patch.webhookUrl = dto.webhook_url;
-    if (dto.extra_headers !== undefined) patch.extraHeaders = dto.extra_headers;
+    if (dto.webhookUrl !== undefined) patch.webhookUrl = dto.webhookUrl;
+    if (dto.extraHeaders !== undefined) patch.extraHeaders = dto.extraHeaders;
     if (dto.enabled !== undefined) patch.enabled = dto.enabled;
 
     try {

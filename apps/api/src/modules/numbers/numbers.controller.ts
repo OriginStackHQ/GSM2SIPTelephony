@@ -23,7 +23,7 @@ export class NumbersController {
     return this.svc.create(dto);
   }
   @Get() list(
-    @Query("gateway_id") gatewayId?: string,
+    @Query("gatewayId") gatewayId?: string,
     @Query("limit", new ParseIntPipe({ optional: true })) limit?: number,
   ) {
     return this.svc.list(gatewayId, limit);

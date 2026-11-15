@@ -15,6 +15,13 @@
       "when": 1794665323168,
       "tag": "0001_thankful_shinko_yamashiro",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794728099971,
+      "tag": "0002_rename_message_numbers",
+      "breakpoints": true
     }
   ]
 }
