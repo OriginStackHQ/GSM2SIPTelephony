@@ -1,5 +1,4 @@
 import { Injectable, Logger } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
 import { sql } from "drizzle-orm";
 import {
   InjectDrizzle,
@@ -8,11 +7,15 @@ import {
 import type { Gateway } from "@gsm2sip-telephony/database";
 import { AriClient } from "../ari/ari.client.js";
 import { AriEventsService } from "../ari/ari-events.service.js";
-import { AppConfig } from "../../config/configuration.js";
 
 /**
  * Writes a gateway into Asterisk's PJSIP Realtime tables (PLAN §7).
  * One endpoint per DEVICE; SIMs are selected by X-GSM-* headers, not by registration.
+ *
+ * The app sends its SIP username in the `From` user part of every request
+ * (REGISTER, INVITE, SMS and delivery reports), so the endpoint uses
+ * `identify_by=username`: no source-IP match to learn or sync, and phones
+ * behind one NAT stay distinguishable.
  */
 @Injectable()
 export class PjsipProvisioningService {
@@ -22,15 +25,10 @@ export class PjsipProvisioningService {
     @InjectDrizzle() private readonly db: Database,
     private readonly ari: AriClient,
     private readonly events: AriEventsService,
-    private readonly config: ConfigService<AppConfig, true>,
   ) {}
 
   async upsert(g: Gateway): Promise<void> {
     const id = g.sipUser;
-    const match =
-      g.host ||
-      this.config.getOrThrow("gateway.defaultMatch", { infer: true }) ||
-      "";
 
     await this.db.transaction(async (tx) => {
       await tx.execute(sql`
@@ -49,16 +47,18 @@ export class PjsipProvisioningService {
       `);
       await tx.execute(sql`
         INSERT INTO ps_endpoints
-          (id, transport, aors, auth, context, message_context, disallow, allow,
-           direct_media, rtp_symmetric, force_rport, rewrite_contact, timers)
-        VALUES (${id}, 'transport-udp', ${id}, ${`${id}-auth`}, 'from-gsm', 'sms-sink', 'all', 'g722,ulaw,alaw',
-                'no', 'yes', 'yes', 'yes', 'no')
+          (id, transport, aors, auth, context, message_context, identify_by,
+           disallow, allow, direct_media, rtp_symmetric, force_rport,
+           rewrite_contact, timers)
+        VALUES (${id}, 'transport-udp', ${id}, ${`${id}-auth`}, 'from-gsm', 'sms-sink', 'username',
+                'all', 'g722,ulaw,alaw', 'no', 'yes', 'yes', 'yes', 'no')
         ON CONFLICT (id) DO UPDATE SET
           transport=EXCLUDED.transport,
           aors=EXCLUDED.aors,
           auth=EXCLUDED.auth,
           context=EXCLUDED.context,
           message_context=EXCLUDED.message_context,
+          identify_by=EXCLUDED.identify_by,
           disallow=EXCLUDED.disallow,
           allow=EXCLUDED.allow,
           direct_media=EXCLUDED.direct_media,
@@ -67,21 +67,11 @@ export class PjsipProvisioningService {
           rewrite_contact=EXCLUDED.rewrite_contact,
           timers=EXCLUDED.timers
       `);
-      if (match) {
-        await tx.execute(sql`
-          INSERT INTO ps_endpoint_id_ips (id, endpoint, "match")
-          VALUES (${`${id}-identify`}, ${id}, ${match})
-          ON CONFLICT (id) DO UPDATE SET "match"=EXCLUDED."match"
-        `);
-      } else {
-        await tx.execute(
-          sql`DELETE FROM ps_endpoint_id_ips WHERE id=${`${id}-identify`}`,
-        );
-        this.log.warn(
-          `Gateway ${id} has no host/DEFAULT_GATEWAY_MATCH: it can REGISTER but MESSAGE/INVITE ` +
-            `(From: +E.164) will not be identified.`,
-        );
-      }
+      // Username identification only: remove any address-match row so this
+      // endpoint is never identified by source IP.
+      await tx.execute(
+        sql`DELETE FROM ps_endpoint_id_ips WHERE endpoint=${id} OR id=${`${id}-identify`}`,
+      );
     });
 
     await this.afterChange(id);
@@ -113,8 +103,8 @@ export class PjsipProvisioningService {
   }
 
   private async afterChange(sipUser: string) {
-    // PLAN: "insert rows + pjsip reload". Realtime objects are looked up on demand;
-    // the reload flushes cached identify rows. Best effort.
+    // PLAN: "insert rows + pjsip reload". Realtime rows are read on demand;
+    // reload so Asterisk picks up the changed endpoint, including identify_by.
     await this.ari.reloadModule("res_pjsip.so");
     await this.subscribe(sipUser);
   }

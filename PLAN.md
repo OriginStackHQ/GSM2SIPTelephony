@@ -208,11 +208,13 @@ reads `callId`, `toNumber`, `fromNumber`, `gateway` and `extraHeaders`.
 - `ps_aors`
 - `ps_auths`
 - `ps_endpoints`
-- `ps_endpoint_id_ips` (optional, IP trust)
 - `ps_contacts` (managed by Asterisk)
 
 Adding a gateway = insert rows + reload the `res_pjsip` modules over ARI. No
-daemon restart.
+daemon restart. The endpoint is provisioned with `identify_by='username'`: the
+app sends its SIP user in the `From` user part of every request (REGISTER,
+INVITE, SMS and delivery reports), so a request belongs to its endpoint without
+any address matching.
 
 ### Runtime routing (Postgres, read per call)
 
@@ -235,10 +237,10 @@ TypeScript use camelCase, DB columns snake_case; OpenAPI at `/docs`.
 ```
 GET    /health                        {status, db, ari, ariEvents}
 
-POST   /v1/gateways                   {name, sipUser, sipPassword, host?}
+POST   /v1/gateways                   {name, sipUser, sipPassword}
 GET    /v1/gateways
 GET    /v1/gateways/{id}
-PATCH  /v1/gateways/{id}              {sipPassword?, host?|null, enabled?}
+PATCH  /v1/gateways/{id}              {sipPassword?, enabled?}
 DELETE /v1/gateways/{id}
 
 POST   /v1/numbers                    {msisdn, gatewayId, applicationId?}
@@ -277,7 +279,7 @@ with backoff).
 ## 9. Data model
 
 ```
-gateways(id, name, sip_user, sip_password, host, enabled,
+gateways(id, name, sip_user, sip_password, enabled,
          device_info jsonb, last_announced_at, created_at, updated_at)
 numbers(msisdn, gateway_id, application_id, enabled, created_at, updated_at)
 applications(id, name, target_type, target_uri, webhook_url, extra_headers,

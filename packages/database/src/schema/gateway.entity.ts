@@ -15,8 +15,6 @@ export const gateways = pgTable(
     name: varchar("name", { length: 100 }).notNull(),
     sipUser: varchar("sip_user", { length: 40 }).notNull(),
     sipPassword: varchar("sip_password", { length: 128 }).notNull(),
-    /** Source IP/CIDR Asterisk trusts for this device (ps_endpoint_id_ips.match). */
-    host: varchar("host", { length: 255 }),
     enabled: boolean("enabled").notNull().default(true),
     deviceInfo: jsonb("device_info").$type<Record<string, unknown>>(),
     lastAnnouncedAt: timestamp("last_announced_at", { withTimezone: true }),

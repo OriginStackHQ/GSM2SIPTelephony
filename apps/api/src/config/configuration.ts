@@ -6,7 +6,7 @@ export interface AppConfig {
   webhookSecret: string;
   db: { url: string };
   ari: { url: string; user: string; password: string; app: string };
-  gateway: { defaultMatch: string; sipPublicHost: string };
+  gateway: { sipPublicHost: string };
   retention: { callDays: number; messageDays: number };
 }
 
@@ -24,7 +24,6 @@ export default (): AppConfig => {
       app: env.ARI_APP,
     },
     gateway: {
-      defaultMatch: env.DEFAULT_GATEWAY_MATCH,
       sipPublicHost: env.SIP_PUBLIC_HOST,
     },
     retention: {

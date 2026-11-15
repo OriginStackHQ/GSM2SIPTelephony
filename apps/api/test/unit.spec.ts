@@ -137,9 +137,11 @@ describe("update DTOs can clear optional fields with null", () => {
     plain: object,
   ) => schema.safeParse(plain).success;
 
-  it("gateway host: null clears the override, garbage is still rejected", () => {
-    expect(ok(updateGatewaySchema, { host: null })).toBe(true);
-    expect(ok(updateGatewaySchema, { host: "not-an-ip" })).toBe(false);
+  it("gateway update no longer accepts the removed host field", () => {
+    expect(ok(updateGatewaySchema, { sipPassword: "Gate1001PassWord" })).toBe(
+      true,
+    );
+    expect(ok(updateGatewaySchema, { host: "10.0.0.1" })).toBe(false);
   });
 
   it("application webhookUrl and extraHeaders accept null", () => {

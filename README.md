@@ -66,7 +66,7 @@ and returns 503 unless Postgres, ARI REST and the ARI event WebSocket are all re
 Quick start:
 
 ```
-POST /v1/gateways      {"name":"gsm-1","sipUser":"1001","sipPassword":"<12+ chars>","host":"<phone IP or CIDR>"}
+POST /v1/gateways      {"name":"gsm-1","sipUser":"1001","sipPassword":"<12+ chars>"}
 POST /v1/applications  {"name":"bot","targetType":"websocket","targetUri":"pipecat","extraHeaders":"agentType=sales,language=es"}   # section in websocket_client.conf
 POST /v1/numbers       {"msisdn":"+919876543210","gatewayId":"<id>","applicationId":"<id>"}
 POST /v1/calls         {"fromNumber":"+919876543210","toNumber":"+14155550100","applicationId":"<id>"}
@@ -160,12 +160,12 @@ SMS in/out/reports/dedupe, rebinding, auth, stale-SMS sweep). The API refuses to
 un-migrated database.
 
 The live stack adds Asterisk 22.10.1 + a GSM2SIP gateway: PJSIP Realtime provisions endpoints
-(auth/aor/identify), inbound and outbound calls connect and carry media, SMS is sent/received with
-delivery reports, and deleting a gateway removes its `ps_*` rows.
+(auth/aor, identified by SIP username), inbound and outbound calls connect and carry media, SMS is
+sent/received with delivery reports, and deleting a gateway removes its `ps_*` rows.
 
 ## Known limits
 
-- Gateways are identified by **source IP** (the app sends `From: +E.164`, so username matching fails). Two phones behind one NAT/Docker bridge IP cannot be told apart; give each its own IP/CIDR in `host`. On Docker Desktop the phone's packets arrive from the bridge gateway (`172.18.0.1`), so match the bridge subnet (`172.18.0.0/16`, the `DEFAULT_GATEWAY_MATCH` default), not the phone's LAN address.
+- Gateways are identified by **SIP username** (`identify_by=username` on the provisioned endpoint): the app puts its SIP user in the `From` user part of every request, including SMS and delivery reports, so several phones behind one NAT/Docker bridge work and there is nothing per gateway to match or keep in sync. This is identification, not authentication — the endpoint still authenticates its SIP password — so the gateway belongs on a trusted network (it already uses untrusted-transport UDP for signalling).
 - Live-call state is in memory; a control restart marks in-flight calls `failed`.
 - `sipPassword` is stored in clear text (Asterisk digest auth needs it or an MD5 credential).
 - `websocket` applications reference sections of `websocket_client.conf`; adding a new one needs a conf edit + reload.

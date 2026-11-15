@@ -74,7 +74,6 @@ export class GatewaysService implements OnApplicationBootstrap {
           name: dto.name,
           sipUser: dto.sipUser,
           sipPassword: dto.sipPassword,
-          host: dto.host ?? null,
         })
         .returning();
     } catch (e) {
@@ -111,7 +110,6 @@ export class GatewaysService implements OnApplicationBootstrap {
     await this.getEntity(id);
     const patch: Partial<NewGateway> = { updatedAt: new Date() };
     if (dto.sipPassword !== undefined) patch.sipPassword = dto.sipPassword;
-    if (dto.host !== undefined) patch.host = dto.host;
     if (dto.enabled !== undefined) patch.enabled = dto.enabled;
 
     const [g] = await this.db

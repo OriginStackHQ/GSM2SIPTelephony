@@ -27,7 +27,6 @@ export const envSchema = z
     ARI_PASSWORD: z.string().default(""),
     ARI_APP: z.string().default("gsm2sip"),
 
-    DEFAULT_GATEWAY_MATCH: z.string().default(""),
     SIP_PUBLIC_HOST: z.string().default("127.0.0.1"),
 
     CALL_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),

@@ -95,7 +95,11 @@ export class CallsService {
       extraHeaders: dto.extraHeaders ?? app.extraHeaders ?? null,
     };
     this.sessions.add(session);
-    this.webhooks.emit(app.webhookUrl, "call.initiated", await this.get(callUuid));
+    this.webhooks.emit(
+      app.webhookUrl,
+      "call.initiated",
+      await this.get(callUuid),
+    );
 
     try {
       await this.ari.originate({

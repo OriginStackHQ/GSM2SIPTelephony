@@ -60,7 +60,6 @@ d("control plane flow", () => {
       ARI_USER: "u",
       ARI_PASSWORD: "p",
       ARI_APP: "gsm2sip",
-      DEFAULT_GATEWAY_MATCH: "172.18.0.0/16",
       SIP_PUBLIC_HOST: "192.168.1.100",
     });
     // The API does not migrate on boot; apply migrations before it starts.
@@ -86,7 +85,7 @@ d("control plane flow", () => {
       connectionString: process.env.E2E_DATABASE_URL,
     });
     await q(
-      "TRUNCATE calls, messages, routes, numbers, applications, gateways, ps_endpoint_id_ips, ps_endpoints, ps_aors, ps_auths CASCADE",
+      "TRUNCATE calls, messages, routes, numbers, applications, gateways, ps_endpoint_id_ips, ps_endpoints, ps_aors, ps_auths, ps_contacts CASCADE",
     );
     await waitFor(() => ari.connected, "ARI websocket");
   }, 90_000);
@@ -123,19 +122,18 @@ d("control plane flow", () => {
     expect(
       (
         await q(
-          `SELECT context,message_context,allow FROM ps_endpoints WHERE id='1001'`,
+          `SELECT context,message_context,identify_by,allow FROM ps_endpoints WHERE id='1001'`,
         )
       )[0],
     ).toEqual({
       context: "from-gsm",
       message_context: "sms-sink",
+      identify_by: "username",
       allow: "g722,ulaw,alaw",
     });
     expect(
-      (
-        await q(`SELECT "match" FROM ps_endpoint_id_ips WHERE endpoint='1001'`)
-      )[0].match,
-    ).toBe("172.18.0.0/16");
+      await q(`SELECT 1 FROM ps_endpoint_id_ips WHERE endpoint='1001'`),
+    ).toHaveLength(0);
     expect(
       (
         await q(
@@ -170,33 +168,26 @@ d("control plane flow", () => {
     ).toBe(409);
   });
 
-  it("re-provisioning updates existing realtime rows; clearing host falls back to DEFAULT_GATEWAY_MATCH", async () => {
+  it("re-provisioning updates existing realtime rows; host is not part of the API", async () => {
     expect(
       (
         await api("PATCH", `/v1/gateways/${gatewayId}`, {
           host: "10.1.2.0/24",
+        })
+      ).status,
+    ).toBe(400);
+
+    expect(
+      (
+        await api("PATCH", `/v1/gateways/${gatewayId}`, {
           sipPassword: "Gate1001NewPassWord",
         })
       ).status,
     ).toBe(200);
     expect(
-      (
-        await q(`SELECT "match" FROM ps_endpoint_id_ips WHERE endpoint='1001'`)
-      )[0].match,
-    ).toBe("10.1.2.0/24");
-    expect(
       (await q(`SELECT password FROM ps_auths WHERE id='1001-auth'`))[0]
         .password,
     ).toBe("Gate1001NewPassWord");
-
-    expect(
-      (await api("PATCH", `/v1/gateways/${gatewayId}`, { host: null })).status,
-    ).toBe(200);
-    expect(
-      (
-        await q(`SELECT "match" FROM ps_endpoint_id_ips WHERE endpoint='1001'`)
-      )[0].match,
-    ).toBe("172.18.0.0/16");
     expect(
       (
         await q(
@@ -209,6 +200,29 @@ d("control plane flow", () => {
     await api("PATCH", `/v1/gateways/${gatewayId}`, {
       sipPassword: "Gate1001PassWord",
     });
+  });
+
+  it("provisioning keeps no source-address identify row for an endpoint", async () => {
+    await q(
+      `INSERT INTO ps_endpoint_id_ips (id, endpoint, "match")
+       VALUES ('1001-identify', '1001', '10.9.8.7')
+       ON CONFLICT (id) DO UPDATE SET "match"=EXCLUDED."match"`,
+    );
+    expect(
+      await q(`SELECT 1 FROM ps_endpoint_id_ips WHERE endpoint='1001'`),
+    ).toHaveLength(1);
+
+    await api("PATCH", `/v1/gateways/${gatewayId}`, {
+      sipPassword: "Gate1001PassWord",
+    });
+
+    expect(
+      await q(`SELECT 1 FROM ps_endpoint_id_ips WHERE endpoint='1001'`),
+    ).toHaveLength(0);
+    expect(
+      (await q(`SELECT identify_by FROM ps_endpoints WHERE id='1001'`))[0]
+        .identify_by,
+    ).toBe("username");
   });
 
   // ---------------------------------------------------------------- objects
