@@ -130,7 +130,7 @@ export class GatewaysService implements OnApplicationBootstrap {
 
   /**
    * The app sends a MESSAGE with X-GW-Event: registered after every REGISTER,
-   * listing its SIMs as X-GW-Number-N. Record the device and auto-create the SIMs.
+   * listing its numbers as X-GW-Number-N. Record the device and auto-create the numbers.
    */
   async handleAnnouncement(sipUser: string, headers: Record<string, string>) {
     const [g] = await this.db
@@ -160,7 +160,8 @@ export class GatewaysService implements OnApplicationBootstrap {
         .values({ msisdn: v, gatewayId: g.id, applicationId: null })
         .onConflictDoNothing()
         .returning({ msisdn: numbers.msisdn });
-      if (created) this.log.log(`discovered SIM ${v} on gateway ${g.sipUser}`);
+      if (created)
+        this.log.log(`discovered number ${v} on gateway ${g.sipUser}`);
     }
   }
 }

@@ -43,8 +43,8 @@ d("control plane flow", () => {
     return { status: r.status, body: text ? JSON.parse(text) : undefined };
   };
 
-  const SIM = "+919876543210";
-  const SIM2 = "+919876543211";
+  const NUMBER = "+919876543210";
+  const NUMBER_2 = "+919876543211";
   const CALLER = "+14155550100";
   let gatewayId: string;
   let appA: string;
@@ -265,7 +265,7 @@ d("control plane flow", () => {
     expect(
       (
         await api("POST", "/v1/numbers", {
-          msisdn: SIM,
+          msisdn: NUMBER,
           gatewayId: gatewayId,
           applicationId: appA,
         })
@@ -274,7 +274,7 @@ d("control plane flow", () => {
     expect(
       (
         await api("POST", "/v1/numbers", {
-          msisdn: SIM2,
+          msisdn: NUMBER_2,
           gatewayId: gatewayId,
         })
       ).status,
@@ -287,7 +287,7 @@ d("control plane flow", () => {
     ari.calls.length = 0;
     ari.emit({
       type: "StasisStart",
-      args: ["inbound", SIM, CALLER, "PJSIP/1001"],
+      args: ["inbound", NUMBER, CALLER, "PJSIP/1001"],
       channel: { id: "gsm-in-1", name: "PJSIP/1001-0001", state: "Ring" },
     });
 
@@ -346,8 +346,8 @@ d("control plane flow", () => {
     expect(c).toMatchObject({
       direction: "inbound",
       fromNumber: CALLER,
-      toNumber: SIM,
-      sim: SIM,
+      toNumber: NUMBER,
+      number: NUMBER,
       hangupCause: 16,
       hangupSource: "gsm",
     });
@@ -356,7 +356,7 @@ d("control plane flow", () => {
     expect(ari.find("DELETE", /^\/bridges\//).length).toBeGreaterThan(0);
   });
 
-  it("unrouted SIM is hung up with cause 21 and recorded", async () => {
+  it("unrouted number is hung up with cause 21 and recorded", async () => {
     ari.calls.length = 0;
     ari.emit({
       type: "StasisStart",
@@ -376,7 +376,7 @@ d("control plane flow", () => {
   it("M6: rebinding a number applies to the next call with no reload", async () => {
     expect(
       (
-        await api("PATCH", `/v1/numbers/${encodeURIComponent(SIM)}`, {
+        await api("PATCH", `/v1/numbers/${encodeURIComponent(NUMBER)}`, {
           applicationId: appB,
         })
       ).status,
@@ -384,7 +384,7 @@ d("control plane flow", () => {
     ari.calls.length = 0;
     ari.emit({
       type: "StasisStart",
-      args: ["inbound", SIM, CALLER, "PJSIP/1001"],
+      args: ["inbound", NUMBER, CALLER, "PJSIP/1001"],
       channel: { id: "gsm-in-2", name: "x", state: "Ring" },
     });
     const orig = await waitFor(
@@ -419,12 +419,12 @@ d("control plane flow", () => {
       return orig(req, res);
     };
     ari.calls.length = 0;
-    await api("PATCH", `/v1/numbers/${encodeURIComponent(SIM)}`, {
+    await api("PATCH", `/v1/numbers/${encodeURIComponent(NUMBER)}`, {
       applicationId: appA,
     });
     ari.emit({
       type: "StasisStart",
-      args: ["inbound", SIM, CALLER, "PJSIP/1001"],
+      args: ["inbound", NUMBER, CALLER, "PJSIP/1001"],
       channel: { id: "gsm-in-3", name: "x", state: "Ring" },
     });
     const del = await waitFor(
@@ -437,10 +437,10 @@ d("control plane flow", () => {
 
   // ---------------------------------------------------------------- M3 outbound
   let outUuid: string;
-  it("M3: outbound call dials through the chosen SIM with BOTH X-GSM headers, then bridges the application", async () => {
+  it("M3: outbound call dials through the chosen number with BOTH X-GSM headers, then bridges the application", async () => {
     ari.calls.length = 0;
     const r = await api("POST", "/v1/calls", {
-      fromNumber: SIM,
+      fromNumber: NUMBER,
       toNumber: CALLER,
       applicationId: appA,
       extraHeaders: "campaign=spring",
@@ -452,7 +452,7 @@ d("control plane flow", () => {
     expect(o.query.endpoint).toBe(`PJSIP/${CALLER}@1001`);
     expect(o.query.appArgs).toBe(`outbound,${outUuid}`);
     expect(o.body.variables).toEqual({
-      "PJSIP_HEADER(add,X-GSM-From)": SIM,
+      "PJSIP_HEADER(add,X-GSM-From)": NUMBER,
       "PJSIP_HEADER(add,X-GSM-To)": CALLER,
     });
 
@@ -547,17 +547,17 @@ d("control plane flow", () => {
   it("outbound busy is recorded as busy", async () => {
     ari.calls.length = 0;
     const r = await api("POST", "/v1/calls", {
-      fromNumber: SIM2,
+      fromNumber: NUMBER_2,
       toNumber: CALLER,
       applicationId: appB,
-    }); // SIM2 has no app: not authorised yet
+    }); // NUMBER_2 has no app: not authorised yet
     expect(r.status).toBe(403);
     await api("POST", `/v1/applications/${appB}/routes`, {
-      msisdn: SIM2,
+      msisdn: NUMBER_2,
       direction: "outbound",
     });
     const ok = await api("POST", "/v1/calls", {
-      fromNumber: SIM2,
+      fromNumber: NUMBER_2,
       toNumber: CALLER,
       applicationId: appB,
     });
@@ -594,7 +594,7 @@ d("control plane flow", () => {
           applicationId: appA,
         })
       ).status,
-    ).toBe(400); // unknown SIM
+    ).toBe(400); // unknown number
   });
 
   // ---------------------------------------------------------------- M4 SMS
@@ -610,7 +610,7 @@ d("control plane flow", () => {
         variables: [
           { key: "X-SMS-Id", value: id },
           { key: "X-SMS-From", value: CALLER },
-          { key: "X-SMS-To", value: SIM },
+          { key: "X-SMS-To", value: NUMBER },
           { key: "X-SMS-Parts", value: "1" },
         ],
       },
@@ -627,7 +627,7 @@ d("control plane flow", () => {
     expect(m).toMatchObject({
       direction: "inbound",
       fromNumber: CALLER,
-      toNumber: SIM,
+      toNumber: NUMBER,
       status: "received",
       parts: 1,
       body: "hello \u0928\u092e\u0938\u094d\u0924\u0947",
@@ -643,7 +643,7 @@ d("control plane flow", () => {
   it("M4: outbound SMS goes out as MESSAGE with X-SMS-* headers; delivery reports advance (never regress) the status", async () => {
     ari.calls.length = 0;
     const r = await api("POST", "/v1/messages", {
-      fromNumber: SIM,
+      fromNumber: NUMBER,
       toNumber: CALLER,
       text: "hi there",
     });
@@ -652,12 +652,12 @@ d("control plane flow", () => {
     const s = ari.find("PUT", /sendMessage/)[0];
     expect(s.query).toMatchObject({
       to: "pjsip:1001",
-      from: `sip:${SIM}@192.168.1.100`,
+      from: `sip:${NUMBER}@192.168.1.100`,
       body: "hi there",
     });
     expect(s.body.variables).toEqual({
       "X-SMS-Id": smsId,
-      "X-SMS-From": SIM,
+      "X-SMS-From": NUMBER,
       "X-SMS-To": CALLER,
     });
 
@@ -666,13 +666,13 @@ d("control plane flow", () => {
         type: "TextMessageReceived",
         endpoint: { technology: "PJSIP", resource: "1001" },
         message: {
-          from: `sip:${SIM}@x`,
+          from: `sip:${NUMBER}@x`,
           to: "sip:1001@x",
           body: "{}",
           variables: [
             { key: "X-SMS-Id", value: smsId },
             { key: "X-SMS-Event", value: event },
-            { key: "X-SMS-From", value: SIM },
+            { key: "X-SMS-From", value: NUMBER },
             { key: "X-SMS-To", value: CALLER },
             ...extra,
           ],
@@ -696,7 +696,7 @@ d("control plane flow", () => {
       `INSERT INTO messages (uuid, direction, from_number, to_number, body, status, created_at, updated_at)
        VALUES ($1, 'outbound', $2, $3, 'stale', 'queued', now() - interval '26 hours', now()),
               ($4, 'outbound', $2, $3, 'fresh', 'queued', now(), now())`,
-      [staleId, SIM, CALLER, freshId],
+      [staleId, NUMBER, CALLER, freshId],
     );
     const { MessagesService } =
       await import("../src/modules/messages/messages.service.js");
@@ -711,7 +711,7 @@ d("control plane flow", () => {
     );
   });
 
-  it("SMS from an unknown SIM or unauthorised application is refused", async () => {
+  it("SMS from an unknown number or unauthorised application is refused", async () => {
     expect(
       (
         await api("POST", "/v1/messages", {
@@ -724,17 +724,17 @@ d("control plane flow", () => {
     expect(
       (
         await api("POST", "/v1/messages", {
-          fromNumber: SIM,
+          fromNumber: NUMBER,
           toNumber: CALLER,
           text: "x",
           applicationId: appB,
         })
       ).status,
-    ).toBe(403); // appB: only SIM2 outbound
+    ).toBe(403); // appB: only NUMBER_2 outbound
   });
 
   // ---------------------------------------------------------------- announcement
-  it("gateway announcement records device info and auto-creates announced SIMs", async () => {
+  it("gateway announcement records device info and auto-creates announced numbers", async () => {
     const NEW = "+919876500000";
     ari.emit({
       type: "TextMessageReceived",
@@ -746,7 +746,7 @@ d("control plane flow", () => {
         variables: [
           { key: "X-GW-Event", value: "registered" },
           { key: "X-GW-Model", value: "Pixel 6" },
-          { key: "X-GW-Number-0", value: SIM },
+          { key: "X-GW-Number-0", value: NUMBER },
           { key: "X-GW-Number-1", value: NEW },
           { key: "X-GW-Numbers", value: "2" },
         ],
@@ -756,7 +756,7 @@ d("control plane flow", () => {
       async () =>
         (await api("GET", `/v1/numbers/${encodeURIComponent(NEW)}`)).status ===
         200,
-      "SIM discovered",
+      "number discovered",
     );
     const g = (await api("GET", `/v1/gateways/${gatewayId}`)).body;
     expect(g.deviceInfo["x-gw-model"]).toBe("Pixel 6");

@@ -1,6 +1,6 @@
 # GSM2SIP Telephony Layer — Plan
 
-Self-hosted telephony layer that turns a **GSM2SIP** gateway and its SIMs into
+Self-hosted telephony layer that turns a **GSM2SIP** gateway and its numbers into
 programmable **inbound / outbound voice and SMS** endpoints, built on
 **Asterisk 22.10.1 (LTS)** and **GSM2SIP** only.
 
@@ -15,11 +15,11 @@ application endpoint (WebSocket or SIP).
 Reproduce the useful part of a Plivo/Twilio-style platform locally:
 
 - One or more GSM2SIP devices register to Asterisk.
-- Each SIM is a "number" that can be bound to an "application".
-- Inbound calls to a SIM are routed to that SIM's application.
-- Outbound calls are placed through a chosen SIM.
+- Each phone number can be bound to an "application".
+- Inbound calls to a number are routed to that number's application.
+- Outbound calls are placed through a chosen number.
 - SMS is sent and received over SIP `MESSAGE`.
-- Gateways, SIMs, applications and bindings are managed at runtime — no
+- Gateways, numbers, applications and bindings are managed at runtime — no
   copy-paste of `.conf` blocks per device, no service restart.
 
 ---
@@ -32,8 +32,8 @@ Reproduce the useful part of a Plivo/Twilio-style platform locally:
 | -------------------- | ---------------------------------------------------------- |
 | SIP registrar        | Asterisk `res_pjsip` accepts GSM2SIP REGISTER              |
 | Gateway provisioning | Dynamic endpoints via PJSIP Realtime (DB), not conf blocks |
-| Inbound voice        | SIM → application routing (per-SIM application)            |
-| Outbound voice       | Application → SIM originate with SIM selection             |
+| Inbound voice        | number → application routing (per-number application)      |
+| Outbound voice       | Application → number originate with number selection       |
 | SMS                  | Inbound/outbound SIP `MESSAGE`                             |
 | Control plane        | Thin HTTP API for numbers, applications, calls, messages   |
 | Persistence          | DB for config, bindings, call/message records              |
@@ -52,7 +52,7 @@ Reproduce the useful part of a Plivo/Twilio-style platform locally:
 ## 3. Topology
 
 ```
-              SIM 0                    SIM 1
+              Number 0                 Number 1
                 |                        |
                 +------ GSM2SIP ---------+
                            |
@@ -62,8 +62,8 @@ Reproduce the useful part of a Plivo/Twilio-style platform locally:
                     |       Asterisk 22.10.1          |
                     |  registrar | routing | media    |
                     |                                 |
-                    |  inbound : SIM -> application   |
-                    |  outbound: application -> SIM   |
+                    |  inbound : number -> application |
+                    |  outbound: application -> number |
                     |  SMS     : MESSAGE <-> app      |
                     +------+--------------------------+
                            |
@@ -78,28 +78,28 @@ Reproduce the useful part of a Plivo/Twilio-style platform locally:
 ```
 
 A GSM2SIP device is **one SIP UA** (one `server`/`user`/`pass`) regardless of how
-many SIMs it holds. The SIM is selected per call by the gateway headers, not by a
+many numbers it holds. The number is selected per call by the gateway headers, not by a
 separate registration.
 
 ---
 
 ## 4. Core decisions
 
-| Decision                | Choice                                             | Reason                                      |
-| ----------------------- | -------------------------------------------------- | ------------------------------------------- |
-| SIP/media engine        | Asterisk 22.10.1 LTS (pin; `ASTERISK_TAG`)         | `chan_websocket`, PJSIP registrar, SMS      |
-| Transport to gateway    | PJSIP `transport-udp:5060`                         | Matches GSM2SIP defaults                    |
-| Codecs                  | `g722` (16 kHz) + `alaw`                           | Gateway offers G.722; wideband preserved    |
-| Gateway model           | One endpoint per **device**                        | App registers once; SIMs are headers        |
-| SIM selection (out)     | `X-GSM-From`                                       | App requirement                             |
-| SIM identification (in) | `X-GSM-To`                                         | `X-GSM-From` is the human caller            |
-| Dynamic provisioning    | PJSIP Realtime + ARI module reload                 | No conf editing per device                  |
-| SIM → application       | Postgres lookup at call time                       | No reload, Plivo "number→app" model         |
-| Call control            | ARI (Stasis app `gsm2sip`) only                    | One engine; no AMI                          |
-| Application target      | Pluggable (WebSocket or SIP)                       | Keep bot out of this repo                   |
-| Config storage          | Postgres (Drizzle ORM)                             | Already used by the wider project           |
-| Control API             | Node.js 22 (>=22.12) + NestJS 12 (ESM, TypeScript) | Typed, ARI-native, Swagger at `/docs`       |
-| Config access           | `ConfigService<AppConfig, true>`                   | Typed `get(..., { infer: true })`, no casts |
+| Decision                   | Choice                                             | Reason                                      |
+| -------------------------- | -------------------------------------------------- | ------------------------------------------- |
+| SIP/media engine           | Asterisk 22.10.1 LTS (pin; `ASTERISK_TAG`)         | `chan_websocket`, PJSIP registrar, SMS      |
+| Transport to gateway       | PJSIP `transport-udp:5060`                         | Matches GSM2SIP defaults                    |
+| Codecs                     | `g722` (16 kHz) + `alaw`                           | Gateway offers G.722; wideband preserved    |
+| Gateway model              | One endpoint per **device**                        | App registers once; numbers are headers     |
+| Number selection (out)     | `X-GSM-From`                                       | App requirement                             |
+| Number identification (in) | `X-GSM-To`                                         | `X-GSM-From` is the human caller            |
+| Dynamic provisioning       | PJSIP Realtime + ARI module reload                 | No conf editing per device                  |
+| Number → application       | Postgres lookup at call time                       | No reload, Plivo "number→app" model         |
+| Call control               | ARI (Stasis app `gsm2sip`) only                    | One engine; no AMI                          |
+| Application target         | Pluggable (WebSocket or SIP)                       | Keep bot out of this repo                   |
+| Config storage             | Postgres (Drizzle ORM)                             | Already used by the wider project           |
+| Control API                | Node.js 22 (>=22.12) + NestJS 12 (ESM, TypeScript) | Typed, ARI-native, Swagger at `/docs`       |
+| Config access              | `ConfigService<AppConfig, true>`                   | Typed `get(..., { infer: true })`, no casts |
 
 ### Gateway SIP contract (from the app)
 
@@ -107,21 +107,21 @@ separate registration.
 - Server → gateway INVITE **must** carry both `X-GSM-From` and `X-GSM-To`,
   otherwise the app replies `488` (`CallOrchestrator.kt`).
 - Numbers must be strict `+E.164`.
-- Outbound: `X-GSM-From` selects the SIM; `X-GSM-To` is the destination.
-- Inbound: `X-GSM-To` is the SIM that was dialled; `X-GSM-From` is the caller.
+- Outbound: `X-GSM-From` selects the number; `X-GSM-To` is the destination.
+- Inbound: `X-GSM-To` is the number that was dialled; `X-GSM-From` is the caller.
 
 ---
 
 ## 5. Object model
 
-| Object          | Meaning                          | Example                               |
-| --------------- | -------------------------------- | ------------------------------------- |
-| **Gateway**     | A GSM2SIP device                 | `gsm-1`, SIP user `1001`              |
-| **Number**      | A SIM/MSISDN on a gateway        | `+919876543210`                       |
-| **Application** | A routing target                 | `apps/ivr`, `apps/support`            |
-| **Route**       | Authorization: application ↔ SIM | `apps/support → +91…210 (outbound)`   |
-| **Call**        | One call record                  | uuid, direction, numbers, SIM, status |
-| **Message**     | One SMS record                   | uuid, fromNumber, toNumber, body, status |
+| Object          | Meaning                             | Example                                  |
+| --------------- | ----------------------------------- | ---------------------------------------- |
+| **Gateway**     | A GSM2SIP device                    | `gsm-1`, SIP user `1001`                 |
+| **Number**      | A MSISDN on a gateway               | `+919876543210`                          |
+| **Application** | A routing target                    | `apps/ivr`, `apps/support`               |
+| **Route**       | Authorization: application ↔ number | `apps/support → +91…210 (outbound)`      |
+| **Call**        | One call record                     | uuid, direction, numbers, status         |
+| **Message**     | One SMS record                      | uuid, fromNumber, toNumber, body, status |
 
 A number has exactly one active application (Plivo-style). Switching the
 application is a row update and applies to the next call; calls in progress keep
@@ -146,10 +146,10 @@ Endpoint/auth/aor come from Realtime (`ps_endpoints`, `ps_auths`, `ps_aors`).
 ### 6.2 Inbound call
 
 ```
-caller -> SIM -> GSM2SIP --INVITE (X-GSM-To=SIM, X-GSM-From=caller)--> Asterisk
+caller -> number -> GSM2SIP --INVITE (X-GSM-To=number, X-GSM-From=caller)--> Asterisk
 Asterisk [from-gsm]:
   read X-GSM-To / X-GSM-From / endpoint from the channel
-  Stasis(gsm2sip, inbound, SIM, caller, gateway)
+  Stasis(gsm2sip, inbound, number, caller, gateway)
 control API (ARI):
   number -> application lookup in Postgres        ; no reload
   originate the application leg, ring the caller
@@ -171,11 +171,11 @@ exten => _[+0-9].,1,Set(toNumber=${PJSIP_HEADER(read,X-GSM-To)})
 ```
 API -> ARI POST /channels
      Channel = PJSIP/<E164>@<gateway.sipUser>
-     Variables: X-GSM-From=<SIM>, X-GSM-To=<E164>, extraHeaders
+     Variables: X-GSM-From=<number>, X-GSM-To=<E164>, extraHeaders
 GSM2SIP dials the GSM number
 ```
 
-The API enforces which application may use which SIM (route table) before
+The API enforces which application may use which number (route table) before
 originating.
 
 ### 6.4 SMS
@@ -285,7 +285,7 @@ numbers(msisdn, gateway_id, application_id, enabled, created_at, updated_at)
 applications(id, name, target_type, target_uri, webhook_url, extra_headers,
              enabled, created_at, updated_at)
 routes(application_id, msisdn, direction)        -- authorization (inbound|outbound|both)
-calls(uuid, direction, from_number, to_number, sim, gateway_id, application_id,
+calls(uuid, direction, from_number, to_number, number, gateway_id, application_id,
       status, hangup_cause, hangup_source, started_at, answered_at, ended_at)
 messages(uuid, direction, from_number, to_number, body, status, parts, error, gateway_id,
          application_id, created_at, updated_at)
@@ -366,17 +366,17 @@ GSM2SIPTelephony/
 
 ## 11. Milestones
 
-| #   | Milestone         | Done when                                                        | Status |
-| --- | ----------------- | ---------------------------------------------------------------- | ------ |
-| M0  | Scaffold          | compose up, Asterisk healthy, 5060 reachable                     | done   |
-| M1  | Registration      | GSM2SIP registers as 1001, `pjsip show contacts` shows Reachable | done   |
-| M2  | Inbound voice     | Call to SIM rings an application endpoint and gets audio         | done   |
-| M3  | Outbound voice    | API originate dials a GSM number through a chosen SIM            | done   |
-| M4  | SMS               | Inbound MESSAGE reaches API; outbound MESSAGE is delivered       | done   |
-| M5  | Dynamic gateways  | New gateway added by DB rows + reload, no conf edits             | done   |
-| M6  | SIM → app binding | Changing a number's application affects the next call, no reload | done   |
-| M7  | Control API       | Full endpoint surface + call/message records                     | done   |
-| M8  | Hardening         | Auth, rate limits, CDR retention, tests                          | done   |
+| #   | Milestone            | Done when                                                        | Status |
+| --- | -------------------- | ---------------------------------------------------------------- | ------ |
+| M0  | Scaffold             | compose up, Asterisk healthy, 5060 reachable                     | done   |
+| M1  | Registration         | GSM2SIP registers as 1001, `pjsip show contacts` shows Reachable | done   |
+| M2  | Inbound voice        | Call to number rings an application endpoint and gets audio      | done   |
+| M3  | Outbound voice       | API originate dials a GSM number through a chosen number         | done   |
+| M4  | SMS                  | Inbound MESSAGE reaches API; outbound MESSAGE is delivered       | done   |
+| M5  | Dynamic gateways     | New gateway added by DB rows + reload, no conf edits             | done   |
+| M6  | Number → app binding | Changing a number's application affects the next call, no reload | done   |
+| M7  | Control API          | Full endpoint surface + call/message records                     | done   |
+| M8  | Hardening            | Auth, rate limits, CDR retention, tests                          | done   |
 
 ### Verification
 
@@ -404,6 +404,6 @@ GSM2SIPTelephony/
 - Windows host; media/telephony runs in Linux Docker.
 - `5060` and the RTP range are available.
 - GSM2SIP registers outbound; Asterisk must be the registrar it points at.
-- Gateway numbers are the SIMs themselves — no DID purchase required.
+- Gateway numbers are the phone numbers themselves — no DID purchase required.
 - Asterisk 22.10.1 is pinned in `docker-compose.yml` / `.env` via `ASTERISK_TAG`;
   it provides `res_pjsip`, `chan_websocket` and SMS.

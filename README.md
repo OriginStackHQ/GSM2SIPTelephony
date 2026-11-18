@@ -1,6 +1,6 @@
 # GSM2SIP Telephony (NestJS)
 
-Programmable inbound/outbound voice + SMS on Asterisk 22.10.1 (LTS) and GSM2SIP SIMs. The control
+Programmable inbound/outbound voice + SMS on Asterisk 22.10.1 (LTS) and GSM2SIP numbers. The control
 plane is **NestJS / TypeScript**.
 
 ```
@@ -73,7 +73,7 @@ POST /v1/calls         {"fromNumber":"+919876543210","toNumber":"+14155550100","
 POST /v1/messages      {"fromNumber":"+919876543210","toNumber":"+14155550100","text":"hi"}
 ```
 
-SIMs are also auto-created from the gateway's `X-GW-Number-N` announcement after it registers.
+numbers are also auto-created from the gateway's `X-GW-Number-N` announcement after it registers.
 Webhooks go to the application's `webhookUrl`, signed with HMAC-SHA256 in
 `X-GSM2SIP-Signature`. Calls: `call.initiated`, `call.ringing`, `call.answered`,
 `call.completed`, `call.busy`, `call.no_answer`, `call.failed`, `call.canceled`

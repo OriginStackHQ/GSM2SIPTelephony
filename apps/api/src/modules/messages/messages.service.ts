@@ -114,16 +114,16 @@ export class MessagesService implements OnApplicationBootstrap {
   async send(dto: SendMessageDto) {
     const row = await findNumberWithGateway(this.db, dto.fromNumber);
     if (!row)
-      throw new BadRequestException(`${dto.fromNumber} is not a known SIM`);
+      throw new BadRequestException(`${dto.fromNumber} is not a known number`);
     const { number: num, gateway } = row;
     if (!num.enabled || !gateway.enabled)
-      throw new BadRequestException("SIM or its gateway is disabled");
+      throw new BadRequestException("number or its gateway is disabled");
 
     if (dto.applicationId) {
       await this.apps.get(dto.applicationId);
       if (!(await this.apps.canUseForOutbound(dto.applicationId, num)))
         throw new ForbiddenException(
-          "application is not authorised to send from this SIM",
+          "application is not authorised to send from this number",
         );
     }
 
@@ -198,7 +198,7 @@ export class MessagesService implements OnApplicationBootstrap {
    * Every SIP MESSAGE from a gateway lands here. Three kinds, told apart by header:
    *   X-GW-Event   -> device announcement after REGISTER
    *   X-SMS-Event  -> delivery report for an SMS we sent
-   *   (neither)    -> an SMS received on a SIM
+   *   (neither)    -> an SMS received on a number
    */
   @OnEvent("ari.TextMessageReceived")
   async onText(ev: TextMessageReceivedEvent) {
@@ -280,7 +280,7 @@ export class MessagesService implements OnApplicationBootstrap {
     ) {
       this.log.warn(
         `dropping MESSAGE to ${toNumber} from ${sipUser}: ` +
-          "SIM or gateway is unknown, disabled, or belongs to another gateway",
+          "number or gateway is unknown, disabled, or belongs to another gateway",
       );
       return;
     }

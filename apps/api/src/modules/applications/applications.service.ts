@@ -137,7 +137,7 @@ export class ApplicationsService {
       );
   }
 
-  /** May `app` originate from `msisdn`? (bound as the SIM's application, or an outbound/both route) */
+  /** May `app` originate from `msisdn`? (bound as the number's application, or an outbound/both route) */
   async canUseForOutbound(appId: string, num: NumberEntity): Promise<boolean> {
     if (num.applicationId === appId) return true;
     const rows = await this.db

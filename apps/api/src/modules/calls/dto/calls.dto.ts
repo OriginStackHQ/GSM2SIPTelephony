@@ -3,7 +3,7 @@ import { createZodDto } from "nestjs-zod";
 import { e164 } from "../../../common/utils/e164.js";
 
 export const createCallSchema = z.strictObject({
-  /** The SIM (+E.164) to dial out through. */
+  /** The number (+E.164) to dial out through. */
   fromNumber: e164,
   /** Destination number (+E.164). */
   toNumber: e164,

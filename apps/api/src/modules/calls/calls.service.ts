@@ -46,7 +46,7 @@ export class CallsService {
   ) {}
 
   /**
-   * PLAN §6.3. Dial the GSM leg through the chosen SIM; the call enters the Stasis app
+   * PLAN §6.3. Dial the GSM leg through the chosen number; the call enters the Stasis app
    * once the remote party answers, and CallEventsService then attaches the application.
    */
   async create(dto: CreateCallDto) {
@@ -55,13 +55,13 @@ export class CallsService {
 
     const row = await findNumberWithGateway(this.db, dto.fromNumber);
     if (!row)
-      throw new BadRequestException(`${dto.fromNumber} is not a known SIM`);
+      throw new BadRequestException(`${dto.fromNumber} is not a known number`);
     const { number: num, gateway } = row;
     if (!num.enabled || !gateway.enabled)
-      throw new ConflictException("SIM or its gateway is disabled");
+      throw new ConflictException("number or its gateway is disabled");
     if (!(await this.apps.canUseForOutbound(app.id, num)))
       throw new ForbiddenException(
-        "application is not authorised to place calls from this SIM",
+        "application is not authorised to place calls from this number",
       );
 
     const callUuid = randomUUID();
@@ -71,14 +71,14 @@ export class CallsService {
         direction: "outbound",
         fromNumber: dto.fromNumber,
         toNumber: dto.toNumber,
-        sim: dto.fromNumber,
+        number: dto.fromNumber,
         gatewayId: num.gatewayId,
         applicationId: app.id,
         status: "queued",
       });
     } catch (e) {
-      // calls_one_live_per_sim: the SIM already has a non-terminal call.
-      rethrowUniqueViolation(e, "SIM is already handling a call");
+      // calls_one_live_per_number: the number already has a non-terminal call.
+      rethrowUniqueViolation(e, "number is already handling a call");
     }
 
     const session: CallSession = {

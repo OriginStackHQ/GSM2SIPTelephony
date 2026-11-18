@@ -2,7 +2,7 @@ import type { Application } from "@gsm2sip-telephony/database";
 
 export interface DialContext {
   callUuid: string;
-  /** Call-perspective numbers, mirroring the gateway headers: inbound to=SIM from=caller; outbound from=SIM to=destination. */
+  /** Call-perspective numbers, mirroring the gateway headers: inbound to=number from=caller; outbound from=number to=destination. */
   toNumber: string;
   fromNumber: string;
   /** Asterisk endpoint name of the gateway, e.g. "1001". */

@@ -10,7 +10,7 @@ import { AriEventsService } from "../ari/ari-events.service.js";
 
 /**
  * Writes a gateway into Asterisk's PJSIP Realtime tables (PLAN §7).
- * One endpoint per DEVICE; SIMs are selected by X-GSM-* headers, not by registration.
+ * One endpoint per DEVICE; numbers are selected by X-GSM-* headers, not by registration.
  *
  * The app sends its SIP username in the `From` user part of every request
  * (REGISTER, INVITE, SMS and delivery reports), so the endpoint uses

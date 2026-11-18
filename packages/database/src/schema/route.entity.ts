@@ -12,7 +12,7 @@ import { numbers } from "./number.entity.js";
 
 export type RouteDirection = "inbound" | "outbound" | "both";
 
-/** Authorization: application X may use SIM Y for direction Z. */
+/** Authorization: application X may use number Y for direction Z. */
 export const routes = pgTable(
   "routes",
   {

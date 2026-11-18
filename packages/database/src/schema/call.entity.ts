@@ -38,7 +38,7 @@ export const calls = pgTable(
       .notNull(),
     fromNumber: varchar("from_number", { length: 40 }).notNull(),
     toNumber: varchar("to_number", { length: 40 }).notNull(),
-    sim: varchar("sim", { length: 20 }),
+    number: varchar("number", { length: 20 }),
     gatewayId: uuid("gateway_id"),
     applicationId: uuid("application_id"),
     status: varchar("status", { length: 16 }).$type<CallStatus>().notNull(),
@@ -53,9 +53,9 @@ export const calls = pgTable(
   (t) => [
     index("calls_started_idx").on(t.startedAt),
     index("calls_status_idx").on(t.status),
-    // A SIM carries one call at a time; terminal rows are excluded so history can grow.
-    uniqueIndex("calls_one_live_per_sim")
-      .on(t.sim)
+    // A number carries one call at a time; terminal rows are excluded so history can grow.
+    uniqueIndex("calls_one_live_per_number")
+      .on(t.number)
       .where(sql`${t.status} in ('queued', 'ringing', 'in-progress')`),
     check(
       "calls_direction_check",

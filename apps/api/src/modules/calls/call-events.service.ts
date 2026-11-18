@@ -114,7 +114,7 @@ export class CallEventsService {
       .where(eq(gateways.sipUser, endpoint))
       .limit(1);
 
-    // SIM -> application, resolved NOW from Postgres: rebinding needs no reload.
+    // number -> application, resolved NOW from Postgres: rebinding needs no reload.
     let num: NumberEntity | undefined;
     let app: Application | undefined;
     if (isE164(to)) {
@@ -133,7 +133,7 @@ export class CallEventsService {
       direction: "inbound" as const,
       fromNumber: from || "unknown",
       toNumber: to || "unknown",
-      sim: num?.msisdn ?? null,
+      number: num?.msisdn ?? null,
       gatewayId: gateway?.id ?? num?.gatewayId ?? null,
       applicationId: app?.id ?? null,
     };
@@ -157,8 +157,10 @@ export class CallEventsService {
       await this.db.insert(calls).values({ ...base, status: "ringing" });
     } catch (e) {
       if (isUniqueViolation(e)) {
-        // calls_one_live_per_sim: the SIM is already on a call; 486 BUSY.
-        this.log.warn(`inbound call to ${to} via ${endpoint}: SIM busy (486)`);
+        // calls_one_live_per_number: the number is already on a call; 486 BUSY.
+        this.log.warn(
+          `inbound call to ${to} via ${endpoint}: number busy (486)`,
+        );
         await this.ari.hangup(gsmChannelId, 17);
         return;
       }
