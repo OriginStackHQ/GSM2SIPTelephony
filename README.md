@@ -67,7 +67,7 @@ Quick start:
 
 ```
 POST /v1/gateways      {"name":"gsm-1","sipUser":"1001","sipPassword":"<12+ chars>"}
-POST /v1/applications  {"name":"bot","targetType":"websocket","targetUri":"pipecat","extraHeaders":"agentType=sales,language=es"}   # section in websocket_client.conf
+POST /v1/applications  {"name":"bot","targetType":"websocket","targetUri":"pipecat","extraHeaders":"customerId=12345,language=es"}   # section in websocket_client.conf
 POST /v1/numbers       {"msisdn":"+919876543210","gatewayId":"<id>","applicationId":"<id>"}
 POST /v1/calls         {"fromNumber":"+919876543210","toNumber":"+14155550100","applicationId":"<id>"}
 POST /v1/messages      {"fromNumber":"+919876543210","toNumber":"+14155550100","text":"hi"}

@@ -1,10 +1,15 @@
-import type { Application } from "@gsm2sip-telephony/database";
+import type {
+  Application,
+  CallDirection,
+} from "@gsm2sip-telephony/database";
 
 export interface DialContext {
   callUuid: string;
   /** Call-perspective numbers, mirroring the gateway headers: inbound to=number from=caller; outbound from=number to=destination. */
   toNumber: string;
   fromNumber: string;
+  /** Drives the bot's prompt; the media leg carries it explicitly. */
+  direction: CallDirection;
   /** Asterisk endpoint name of the gateway, e.g. "1001". */
   gatewayEndpoint: string;
   /**
@@ -33,6 +38,7 @@ export function buildAppDial(
     `toNumber=${enc(ctx.toNumber)}`,
     `fromNumber=${enc(ctx.fromNumber)}`,
     `gateway=${enc("PJSIP/" + ctx.gatewayEndpoint)}`,
+    `direction=${enc(ctx.direction)}`,
   ];
   if (ctx.extraHeaders) v.push(`extraHeaders=${enc(ctx.extraHeaders)}`);
   return `WebSocket/${app.targetUri}/c(slin16)v(${v.join(",")})`;

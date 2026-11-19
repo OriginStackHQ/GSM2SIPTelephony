@@ -232,7 +232,7 @@ d("control plane flow", () => {
       targetType: "websocket",
       targetUri: "pipecat",
       webhookUrl: "https://127.0.0.1:9/hook",
-      extraHeaders: "agentType=sales,language=es",
+      extraHeaders: "customerId=12345,language=es",
     });
     const b = await api("POST", "/v1/applications", {
       name: "support",
@@ -296,7 +296,7 @@ d("control plane flow", () => {
       "app leg originate",
     );
     expect(orig.query.endpoint).toMatch(
-      /^WebSocket\/pipecat\/c\(slin16\)v\(callId=.+,toNumber=%2B919876543210,fromNumber=%2B14155550100,gateway=PJSIP%2F1001,extraHeaders=agentType%3Dsales%2Clanguage%3Des\)$/,
+      /^WebSocket\/pipecat\/c\(slin16\)v\(callId=.+,toNumber=%2B919876543210,fromNumber=%2B14155550100,gateway=PJSIP%2F1001,direction=inbound,extraHeaders=customerId%3D12345%2Clanguage%3Des\)$/,
     );
     expect(orig.query.appArgs).toMatch(/^app-leg,/);
     expect(ari.find("POST", /channels\/gsm-in-1\/ring/)).toHaveLength(1);

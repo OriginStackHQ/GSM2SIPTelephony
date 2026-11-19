@@ -74,6 +74,7 @@ export class CallLifecycleService implements OnApplicationBootstrap {
         callUuid: s.callUuid,
         toNumber: s.toNumber,
         fromNumber: s.fromNumber,
+        direction: s.direction,
         gatewayEndpoint: s.gateway.sipUser,
         extraHeaders,
       }),

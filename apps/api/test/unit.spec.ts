@@ -35,6 +35,7 @@ describe("dial strings", () => {
     callUuid: "u-1",
     toNumber: "+911111111111",
     fromNumber: "+922222222222",
+    direction: "outbound" as const,
     gatewayEndpoint: "1001",
   };
 
@@ -42,17 +43,17 @@ describe("dial strings", () => {
     expect(
       buildAppDial({ targetType: "websocket", targetUri: "pipecat" }, ctx),
     ).toBe(
-      "WebSocket/pipecat/c(slin16)v(callId=u-1,toNumber=%2B911111111111,fromNumber=%2B922222222222,gateway=PJSIP%2F1001)",
+      "WebSocket/pipecat/c(slin16)v(callId=u-1,toNumber=%2B911111111111,fromNumber=%2B922222222222,gateway=PJSIP%2F1001,direction=outbound)",
     );
   });
   it("websocket target forwards Plivo-style extraHeaders as a v() variable", () => {
     expect(
       buildAppDial(
         { targetType: "websocket", targetUri: "pipecat" },
-        { ...ctx, extraHeaders: "agentType=sales,language=es" },
+        { ...ctx, extraHeaders: "customerId=12345,language=es" },
       ),
     ).toBe(
-      "WebSocket/pipecat/c(slin16)v(callId=u-1,toNumber=%2B911111111111,fromNumber=%2B922222222222,gateway=PJSIP%2F1001,extraHeaders=agentType%3Dsales%2Clanguage%3Des)",
+      "WebSocket/pipecat/c(slin16)v(callId=u-1,toNumber=%2B911111111111,fromNumber=%2B922222222222,gateway=PJSIP%2F1001,direction=outbound,extraHeaders=customerId%3D12345%2Clanguage%3Des)",
     );
   });
   it("sip target is used verbatim", () => {

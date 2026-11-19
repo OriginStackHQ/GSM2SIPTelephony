@@ -24,7 +24,7 @@ export const createApplicationSchema = z
     webhookUrl: httpsUrl.optional(),
 
     /**
-     * Plivo-compatible bot context headers, e.g. "agentType=sales,language=es".
+     * Plivo-compatible bot context headers, e.g. "customerId=12345,language=es".
      * Passed to the application leg unchanged.
      */
     extraHeaders: z.string().max(1000).optional(),
