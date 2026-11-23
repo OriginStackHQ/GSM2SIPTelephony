@@ -20,7 +20,7 @@ export const envSchema = z
       ),
 
     API_KEY: z.string().min(16),
-    WEBHOOK_SECRET: z.string().default(""),
+    WEBHOOK_SECRET: z.string().min(16),
 
     ARI_URL: z.url().default("http://localhost:8088"),
     ARI_USER: z.string().default("control"),
@@ -34,12 +34,6 @@ export const envSchema = z
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") return;
-    if (!env.WEBHOOK_SECRET)
-      ctx.addIssue({
-        code: "custom",
-        path: ["WEBHOOK_SECRET"],
-        message: "WEBHOOK_SECRET is required in production",
-      });
     if (!env.ARI_PASSWORD)
       ctx.addIssue({
         code: "custom",

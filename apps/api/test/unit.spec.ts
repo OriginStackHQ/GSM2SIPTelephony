@@ -13,6 +13,7 @@ import {
   reportStatus,
 } from "../src/modules/messages/sms-headers.js";
 import { updateNumberSchema } from "../src/modules/numbers/dto/numbers.dto.js";
+import { RootController } from "../src/root.controller.js";
 
 describe("E.164", () => {
   it.each(["+919876543210", "+14155550100"])("accepts %s", (n) =>
@@ -90,18 +91,18 @@ describe("resolveEndStatus", () => {
       "no-answer",
     );
   });
-  it("inbound: caller hangs up early = canceled, app leg dies = failed, unrouted = failed", () => {
+  it("inbound: caller hangs up early = cancelled, app leg dies = failed, unrouted = failed", () => {
     expect(resolveEndStatus({ ...i, cause: 16, source: "gsm" })).toBe(
-      "canceled",
+      "cancelled",
     );
     expect(resolveEndStatus({ ...i, cause: 38, source: "app" })).toBe("failed");
     expect(resolveEndStatus({ ...i, cause: 21, source: "unrouted" })).toBe(
       "failed",
     );
   });
-  it("api hangup before answer = canceled", () =>
+  it("api hangup before answer = cancelled", () =>
     expect(resolveEndStatus({ ...o, cause: 16, source: "api" })).toBe(
-      "canceled",
+      "cancelled",
     ));
 });
 
@@ -156,5 +157,17 @@ describe("update DTOs can clear optional fields with null", () => {
 
   it("number applicationId accepts null (unbind)", () => {
     expect(ok(updateNumberSchema, { applicationId: null })).toBe(true);
+  });
+});
+
+describe("root endpoint", () => {
+  it("advertises docs and health", () => {
+    expect(new RootController().root()).toEqual({
+      name: "GSM2SIP Telephony",
+      status: "ok",
+      docs: "/docs",
+      health: "/health",
+      api: "/v1",
+    });
   });
 });

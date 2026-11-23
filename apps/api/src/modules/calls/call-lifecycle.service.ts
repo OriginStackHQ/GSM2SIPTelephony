@@ -25,9 +25,9 @@ export const WATCHDOG_MS = (APP_LEG_TIMEOUT_S + 15) * 1000;
 /** One terminal event per call: the outcome-specific one, or call.completed. */
 const TERMINAL_EVENT: Partial<Record<CallStatus, WebhookEvent>> = {
   busy: "call.busy",
-  "no-answer": "call.no_answer",
+  "no-answer": "call.no-answer",
   failed: "call.failed",
-  canceled: "call.canceled",
+  cancelled: "call.cancelled",
 };
 
 /** Shared call operations used by both the ARI event handler and the HTTP API. */

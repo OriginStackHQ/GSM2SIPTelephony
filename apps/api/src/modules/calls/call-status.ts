@@ -19,7 +19,7 @@ export function resolveEndStatus(i: EndInput): CallStatus {
   // Standard CDR semantics: once the call was answered it counts as completed,
   // even if an application leg dies afterwards (the cause still records that).
   if (i.answered) return "completed";
-  if (i.source === "api") return "canceled";
+  if (i.source === "api") return "cancelled";
   if (i.source === "timeout") return "no-answer";
   if (i.source === "unrouted" || i.source === "control") return "failed";
 
@@ -29,7 +29,7 @@ export function resolveEndStatus(i: EndInput): CallStatus {
     return "failed";
   }
   // inbound, never answered
-  if (i.source === "gsm") return "canceled"; // caller gave up while the app leg was still coming up
+  if (i.source === "gsm") return "cancelled"; // caller gave up while the app leg was still coming up
   return i.cause === 17 ? "busy" : "failed"; // application leg failed
 }
 
@@ -38,5 +38,5 @@ export const TERMINAL: CallStatus[] = [
   "busy",
   "no-answer",
   "failed",
-  "canceled",
+  "cancelled",
 ];

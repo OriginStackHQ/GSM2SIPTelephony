@@ -16,6 +16,7 @@ import { MessagesModule } from "./modules/messages/messages.module.js";
 import { NumbersModule } from "./modules/numbers/numbers.module.js";
 import { RetentionModule } from "./modules/retention/retention.module.js";
 import { WebhooksModule } from "./modules/webhooks/webhooks.module.js";
+import { RootController } from "./root.controller.js";
 
 @Module({
   imports: [
@@ -40,5 +41,6 @@ import { WebhooksModule } from "./modules/webhooks/webhooks.module.js";
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: ApiKeyGuard },
   ],
+  controllers: [RootController],
 })
 export class AppModule {}

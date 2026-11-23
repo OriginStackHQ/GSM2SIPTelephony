@@ -46,9 +46,9 @@ refuses to start against an un-migrated database. Compose builds `DATABASE_URL`
 from the `POSTGRES_*` values used by the postgres image; for local Node
 (`pnpm dev`, `db:*`) set `DATABASE_URL` in `.env` yourself. Keep
 `POSTGRES_PASSWORD` URL-safe or URL-encode it: it is interpolated into
-`DATABASE_URL`, so raw `@ : / # %` break the DSN. `API_KEY` must be at
-least 16 characters or the API refuses to boot; in production
-`WEBHOOK_SECRET` and `ARI_PASSWORD` are required too.
+`DATABASE_URL`, so raw `@ : / # %` break the DSN. `API_KEY` and
+`WEBHOOK_SECRET` must be at least 16 characters or the API refuses to boot; in
+production `ARI_PASSWORD` is required too.
 
 Live call state lives in memory, so on boot the API marks calls left
 `queued`/`ringing`/`in-progress` as `failed`. This assumes a single API
@@ -61,8 +61,9 @@ ESM-only; local development therefore needs Node.js **>=22.12** (the Docker imag
 use `node:22-alpine`). Tests run with **Vitest**.
 
 Swagger UI is at **http://localhost:3080/docs** (schema: `/docs-json`). Click **Authorize** and enter
-your `API_KEY` once — every `/v1/*` operation then sends `X-API-Key` from "Try it out". `/health` stays public
-and returns 503 unless Postgres, ARI REST and the ARI event WebSocket are all reachable.
+your `API_KEY` once — every `/v1/*` operation then sends `X-API-Key` from "Try it out". `GET /` and `/health` stay public:
+the root returns a small JSON landing payload (`{name,status,docs,health,api}`) and `/health` returns 503 unless
+Postgres, ARI REST and the ARI event WebSocket are all reachable.
 Quick start:
 
 ```
@@ -76,7 +77,7 @@ POST /v1/messages      {"fromNumber":"+919876543210","toNumber":"+14155550100","
 numbers are also auto-created from the gateway's `X-GW-Number-N` announcement after it registers.
 Webhooks go to the application's `webhookUrl`, signed with HMAC-SHA256 in
 `X-GSM2SIP-Signature`. Calls: `call.initiated`, `call.ringing`, `call.answered`,
-`call.completed`, `call.busy`, `call.no_answer`, `call.failed`, `call.canceled`
+`call.completed`, `call.busy`, `call.no-answer`, `call.failed`, `call.cancelled`
 (a terminal call emits exactly one of the five terminal events).
 Outbound `call.ringing` fires when Asterisk accepts the originate (this gateway sends
 no SIP `180`); inbound uses the real ARI `Ring` state.

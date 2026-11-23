@@ -269,7 +269,7 @@ GET    /v1/messages/{uuid}
 ```
 
 Webhooks: calls `call.initiated`, `call.ringing`, `call.answered`, `call.completed`,
-`call.busy`, `call.no_answer`, `call.failed`, `call.canceled`; SMS `message.initiated`,
+`call.busy`, `call.no-answer`, `call.failed`, `call.cancelled`; SMS `message.initiated`,
 `message.sent`, `message.submitted`, `message.delivered`, `message.undelivered`,
 `message.failed`, `message.received` (HMAC-SHA256 in `X-GSM2SIP-Signature`, 3 attempts
 with backoff).

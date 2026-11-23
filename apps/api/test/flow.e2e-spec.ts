@@ -54,7 +54,7 @@ d("control plane flow", () => {
     await ari.start();
     Object.assign(process.env, {
       API_KEY,
-      WEBHOOK_SECRET: "s",
+      WEBHOOK_SECRET: "test-webhook-secret",
       DATABASE_URL: process.env.E2E_DATABASE_URL,
       ARI_URL: `http://127.0.0.1:${ari.port}`,
       ARI_USER: "u",
@@ -403,8 +403,8 @@ d("control plane flow", () => {
     const uuid = orig.query.appArgs.split(",")[1];
     await waitFor(
       async () =>
-        (await api("GET", `/v1/calls/${uuid}`)).body.status === "canceled",
-      "canceled",
+        (await api("GET", `/v1/calls/${uuid}`)).body.status === "cancelled",
+      "cancelled",
     );
   });
 
