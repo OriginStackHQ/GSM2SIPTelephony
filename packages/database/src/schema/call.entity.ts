@@ -13,7 +13,9 @@ import {
 import { applications } from "./application.entity.js";
 import { gateways } from "./gateway.entity.js";
 
-export type CallDirection = "inbound" | "outbound";
+/** Runtime list + derived type, so controllers can validate the query value. */
+export const CALL_DIRECTIONS = ["inbound", "outbound"] as const;
+export type CallDirection = (typeof CALL_DIRECTIONS)[number];
 
 /** Every status a call can hold, in lifecycle order (single source of truth). */
 export const CALL_STATUSES = [

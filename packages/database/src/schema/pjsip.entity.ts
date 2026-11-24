@@ -35,8 +35,15 @@ export const psAuths = pgTable("ps_auths", {
   id: varchar("id", { length: 255 }).primaryKey(),
   authType: varchar("auth_type", { length: 16 }),
   nonceLifetime: integer("nonce_lifetime"),
-  md5Cred: varchar("md5_cred", { length: 32 }),
   password: varchar("password", { length: 80 }),
+  /** Preferred credential: `MD5:<hex>` or a bare MD5 HA1 hex digest. */
+  passwordDigest: varchar("password_digest", { length: 1024 }),
+  supportedAlgorithmsUas: varchar("supported_algorithms_uas", {
+    length: 1024,
+  }),
+  supportedAlgorithmsUac: varchar("supported_algorithms_uac", {
+    length: 1024,
+  }),
   realm: varchar("realm", { length: 255 }),
   username: varchar("username", { length: 255 }),
 });

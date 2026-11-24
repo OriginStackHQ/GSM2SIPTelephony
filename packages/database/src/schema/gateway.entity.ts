@@ -14,7 +14,10 @@ export const gateways = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     name: varchar("name", { length: 100 }).notNull(),
     sipUser: varchar("sip_user", { length: 40 }).notNull(),
-    sipPassword: varchar("sip_password", { length: 128 }).notNull(),
+    /** HA1 digest (MD5(username:realm:password)); the plaintext is never stored. */
+    sipPasswordDigest: varchar("sip_password_digest", {
+      length: 128,
+    }).notNull(),
     enabled: boolean("enabled").notNull().default(true),
     deviceInfo: jsonb("device_info").$type<Record<string, unknown>>(),
     lastAnnouncedAt: timestamp("last_announced_at", { withTimezone: true }),

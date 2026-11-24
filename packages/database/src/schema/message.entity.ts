@@ -13,10 +13,14 @@ import {
 import { applications } from "./application.entity.js";
 import { gateways } from "./gateway.entity.js";
 
-export type MessageDirection = "inbound" | "outbound";
+/** Runtime list + derived type, so controllers can validate the query value. */
+export const MESSAGE_DIRECTIONS = ["inbound", "outbound"] as const;
+export type MessageDirection = (typeof MESSAGE_DIRECTIONS)[number];
 /** outbound: queued -> submitted -> delivered | undelivered | failed. inbound: received. */
 export type MessageStatus =
   "queued" | "submitted" | "delivered" | "undelivered" | "failed" | "received";
+/** On-air encoding reported by the gateway (`X-SMS-Encoding`). */
+export type MessageEncoding = "GSM7" | "UCS2" | "8BIT" | "UNKNOWN";
 
 export const messages = pgTable(
   "messages",
@@ -30,6 +34,13 @@ export const messages = pgTable(
     body: text("body").notNull(),
     status: varchar("status", { length: 16 }).$type<MessageStatus>().notNull(),
     parts: integer("parts"),
+    encoding: varchar("encoding", { length: 16 }).$type<MessageEncoding>(),
+    /** Service centre that handled the message (`X-SMS-Smsc`). */
+    smsc: varchar("smsc", { length: 64 }),
+    /** Raw SMSC status value from the delivery report (`X-SMS-Status`). */
+    smscStatus: varchar("smsc_status", { length: 32 }),
+    /** When the gateway generated the report (`X-SMS-At`). */
+    reportedAt: timestamp("reported_at", { withTimezone: true }),
     error: text("error"),
     gatewayId: uuid("gateway_id"),
     applicationId: uuid("application_id"),

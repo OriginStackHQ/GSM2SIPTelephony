@@ -1,0 +1,1 @@
+ALTER TABLE "applications" RENAME COLUMN "answer_secret" TO "callback_secret";--> statement-breakpoint
