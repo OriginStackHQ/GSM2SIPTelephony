@@ -11,10 +11,11 @@ import {
   Post,
   Query,
 } from "@nestjs/common";
-import { ApiSecurity } from "@nestjs/swagger";
+import { ApiSecurity, ApiTags } from "@nestjs/swagger";
 import { CreateGatewayDto, UpdateGatewayDto } from "./dto/gateways.dto.js";
 import { GatewaysService } from "./gateways.service.js";
 
+@ApiTags("gateways")
 @ApiSecurity("api-key")
 @Controller("v1/gateways")
 export class GatewaysController {

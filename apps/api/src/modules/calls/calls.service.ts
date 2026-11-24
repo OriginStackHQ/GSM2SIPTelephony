@@ -6,28 +6,31 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { randomUUID } from "crypto";
-import { desc, eq } from "drizzle-orm";
-import { clampLimit } from "../../common/utils/pagination.js";
+import { and, desc, eq, sql } from "drizzle-orm";
+import {
+  clampLimit,
+  decodeCursor,
+  encodeCursor,
+} from "../../common/utils/pagination.js";
 import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
 import {
   InjectDrizzle,
   type Database,
 } from "../../database/database.module.js";
-import {
-  calls,
-  CALL_STATUSES,
-  type CallStatus,
-} from "@gsm2sip-telephony/database";
+import { calls, type CallStatus } from "@gsm2sip-telephony/database";
 import { ApplicationsService } from "../applications/applications.service.js";
 import { AriClient } from "../ari/ari.client.js";
 import { findNumberWithGateway } from "../numbers/number-lookup.js";
 import { WebhooksService } from "../webhooks/webhooks.service.js";
 import { CallLifecycleService, WATCHDOG_MS } from "./call-lifecycle.service.js";
+import { CallOriginationService } from "./call-origination.service.js";
 import { CallSession, CallSessions } from "./call-sessions.js";
 import { buildGsmDial } from "./dial-string.js";
-import { CallActionDto, CreateCallDto } from "./dto/calls.dto.js";
+import { normalizeExtraHeaders } from "./extra-headers.js";
+import { CreateCallDto, TransferCallDto } from "./dto/calls.dto.js";
 
 const RING_TIMEOUT_S = 45;
 const RING_WATCHDOG_MS = (RING_TIMEOUT_S + 5) * 1000;
@@ -42,6 +45,7 @@ export class CallsService {
     private readonly ari: AriClient,
     private readonly sessions: CallSessions,
     private readonly life: CallLifecycleService,
+    private readonly origination: CallOriginationService,
     private readonly webhooks: WebhooksService,
   ) {}
 
@@ -50,7 +54,11 @@ export class CallsService {
    * once the remote party answers, and CallEventsService then attaches the application.
    */
   async create(dto: CreateCallDto) {
-    const app = await this.apps.get(dto.applicationId);
+    // SIGTERM has begun: the HTTP server may still accept a request for a
+    // moment, but a new call would be orphaned by the drain.
+    if (this.sessions.isDraining())
+      throw new ServiceUnavailableException("control API is shutting down");
+    const app = await this.apps.getEntity(dto.applicationId);
     if (!app.enabled) throw new BadRequestException("application is disabled");
 
     const row = await findNumberWithGateway(this.db, dto.fromNumber);
@@ -65,21 +73,34 @@ export class CallsService {
       );
 
     const callUuid = randomUUID();
-    try {
-      await this.db.insert(calls).values({
-        uuid: callUuid,
-        direction: "outbound",
-        fromNumber: dto.fromNumber,
-        toNumber: dto.toNumber,
-        number: dto.fromNumber,
-        gatewayId: num.gatewayId,
-        applicationId: app.id,
-        status: "queued",
-      });
-    } catch (e) {
+    await this.db
+      .transaction(async (tx) => {
+        const [row] = await tx
+          .insert(calls)
+          .values({
+            uuid: callUuid,
+            direction: "outbound",
+            fromNumber: dto.fromNumber,
+            toNumber: dto.toNumber,
+            number: dto.fromNumber,
+            gatewayId: num.gatewayId,
+            applicationId: app.id,
+            status: "queued",
+          })
+          .returning();
+        await this.webhooks.enqueue(
+          tx,
+          app.webhookUrl,
+          "call.initiated",
+          row,
+          callUuid,
+        );
+      })
       // calls_one_live_per_number: the number already has a non-terminal call.
-      rethrowUniqueViolation(e, "number is already handling a call");
-    }
+      .catch((e) =>
+        rethrowUniqueViolation(e, "number is already handling a call"),
+      );
+    this.webhooks.notify();
 
     const session: CallSession = {
       callUuid,
@@ -92,14 +113,9 @@ export class CallsService {
       toNumber: dto.toNumber,
       answered: false,
       ended: false,
-      extraHeaders: dto.extraHeaders ?? app.extraHeaders ?? null,
+      extraHeaders: normalizeExtraHeaders(dto.extraHeaders) ?? app.extraHeaders,
     };
     this.sessions.add(session);
-    this.webhooks.emit(
-      app.webhookUrl,
-      "call.initiated",
-      await this.get(callUuid),
-    );
 
     try {
       await this.ari.originate({
@@ -121,11 +137,13 @@ export class CallsService {
         `could not originate: ${(e as Error).message}`,
       );
     }
+    // Covers ARI builds that don't report a never-answered originated channel.
+    // Arm it before markRinging(): a DB hiccup there must not leave the call
+    // live without a watchdog.
+    this.life.armWatchdog(session, RING_WATCHDOG_MS);
     // This gateway does not send a 180 for the originated leg, so alerting is
     // emitted as soon as Asterisk accepts the originate.
     await this.life.markRinging(session);
-    // Covers ARI builds that don't report a never-answered originated channel.
-    this.life.armWatchdog(session, RING_WATCHDOG_MS);
     return this.get(callUuid);
   }
 
@@ -139,66 +157,85 @@ export class CallsService {
     return call;
   }
 
-  list(limit = 50, status?: string) {
-    if (status && !CALL_STATUSES.includes(status as CallStatus))
-      throw new BadRequestException(
-        `status must be one of: ${CALL_STATUSES.join(", ")}`,
-      );
+  async list(limit = 50, status?: CallStatus, cursor?: string) {
     const take = clampLimit(limit);
-    return this.db
+    const page = cursor ? decodeCursor(cursor) : undefined;
+    const rows = await this.db
       .select()
       .from(calls)
-      .where(status ? eq(calls.status, status as CallStatus) : undefined)
-      .orderBy(desc(calls.startedAt))
-      .limit(take);
+      .where(
+        and(
+          status ? eq(calls.status, status) : undefined,
+          page
+            ? sql`(${calls.startedAt}, ${calls.uuid}) < (${new Date(page.at)}, ${page.id}::uuid)`
+            : undefined,
+        ),
+      )
+      .orderBy(desc(calls.startedAt), desc(calls.uuid))
+      .limit(take + 1);
+    const hasMore = rows.length > take;
+    const data = hasMore ? rows.slice(0, take) : rows;
+    const last = data[data.length - 1];
+    return {
+      data,
+      nextCursor: hasMore ? encodeCursor(last.startedAt, last.uuid) : null,
+    };
   }
 
-  async act(uuid: string, dto: CallActionDto) {
+  async hangup(uuid: string) {
     const call = await this.get(uuid);
     const session = this.sessions.get(uuid);
     if (!session || this.life.isTerminal(call.status))
       throw new ConflictException(`call is not live (status ${call.status})`);
 
-    if (dto.action === "hangup") {
-      await this.life.finalize(session, { cause: 16, source: "api" });
-      return this.get(uuid);
-    }
+    await this.life.finalize(session, { cause: 16, source: "api" });
+  }
+
+  async transfer(uuid: string, dto: TransferCallDto) {
+    const call = await this.get(uuid);
+    const session = this.sessions.get(uuid);
+    if (!session || this.life.isTerminal(call.status))
+      throw new ConflictException(`call is not live (status ${call.status})`);
 
     // transfer: swap the application leg, keep the GSM leg and bridge.
     if (!session.answered || !session.bridgeId)
       throw new ConflictException("call is not bridged yet");
-    const applicationId = dto.applicationId;
-    if (!applicationId)
-      throw new BadRequestException("applicationId is required for transfer");
-    const target = await this.apps.get(applicationId);
+    if (session.pendingTransfer)
+      throw new ConflictException("a transfer is already in progress");
+    const target = await this.apps.getEntity(dto.applicationId);
     if (!target.enabled)
       throw new BadRequestException("target application is disabled");
     const nextId = `app-${uuid}-${Date.now()}`;
-    session.pendingTransfer = {
+    const pending: NonNullable<CallSession["pendingTransfer"]> = {
       channelId: nextId,
       application: target,
-      extraHeaders: target.extraHeaders ?? null,
+      extraHeaders: target.extraHeaders,
     };
+    session.pendingTransfer = pending;
     try {
-      await this.life.originateAppLeg(
+      await this.origination.originateAppLeg(
         session,
         nextId,
         `transfer-leg,${uuid}`,
         target,
-        target.extraHeaders ?? null,
+        target.extraHeaders,
+        "transfer",
       );
-      // A transfer leg that never answers must not leak: drop the pending leg
-      // and keep the current application running.
-      session.pendingTransfer.timer = setTimeout(() => {
-        if (session.pendingTransfer?.channelId !== nextId) return;
-        session.pendingTransfer = undefined;
-        this.log.warn(`transfer leg ${nextId} for ${uuid} was not answered`);
-        void this.ari.hangup(nextId, 16);
-      }, WATCHDOG_MS);
+      // The leg can answer before originateAppLeg() returns; only arm the
+      // watchdog if this pending transfer is still the active one.
+      if (session.pendingTransfer === pending) {
+        pending.timer = setTimeout(() => {
+          if (session.pendingTransfer !== pending) return;
+          session.pendingTransfer = undefined;
+          this.log.warn(`transfer leg ${nextId} for ${uuid} was not answered`);
+          void this.ari.hangup(nextId, 16);
+        }, WATCHDOG_MS);
+      }
     } catch (e) {
-      if (session.pendingTransfer?.timer)
-        clearTimeout(session.pendingTransfer.timer);
-      session.pendingTransfer = undefined;
+      if (session.pendingTransfer === pending) {
+        if (pending.timer) clearTimeout(pending.timer);
+        session.pendingTransfer = undefined;
+      }
       throw new BadGatewayException(
         `could not reach target application: ${(e as Error).message}`,
       );

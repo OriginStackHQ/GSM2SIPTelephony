@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   Injectable,
   Logger,
   NotFoundException,
@@ -8,6 +9,7 @@ import { OnEvent } from "@nestjs/event-emitter";
 import { eq } from "drizzle-orm";
 import { isE164 } from "../../common/utils/e164.js";
 import { clampLimit } from "../../common/utils/pagination.js";
+import { sipHa1 } from "../../common/utils/sip-digest.js";
 import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
 import {
   InjectDrizzle,
@@ -55,12 +57,24 @@ export class GatewaysService implements OnApplicationBootstrap {
       .select()
       .from(gateways)
       .where(eq(gateways.enabled, true));
+    // Re-provision too: a create/update whose ARI reload failed must not stay
+    // stale until the next restart.
+    for (const g of rows) {
+      try {
+        await this.provisioning.upsert(g, { reload: false, subscribe: false });
+      } catch (e) {
+        this.log.error(
+          `provision ${g.sipUser} failed: ${(e as Error).message}`,
+        );
+      }
+    }
+    if (rows.length) await this.ari.reloadModule("res_pjsip.so");
     for (const g of rows) await this.provisioning.subscribe(g.sipUser);
   }
 
   /** Never expose the SIP password. */
   async view(g: Gateway) {
-    const { sipPassword: _omit, ...rest } = g;
+    const { sipPasswordDigest: _omit, ...rest } = g;
     const state = await this.ari.getEndpointState("PJSIP", g.sipUser);
     return { ...rest, endpointState: state };
   }
@@ -73,13 +87,20 @@ export class GatewaysService implements OnApplicationBootstrap {
         .values({
           name: dto.name,
           sipUser: dto.sipUser,
-          sipPassword: dto.sipPassword,
+          sipPasswordDigest: sipHa1(dto.sipUser, dto.sipPassword),
         })
         .returning();
     } catch (e) {
       rethrowUniqueViolation(e, "gateway name or sipUser already exists");
     }
-    await this.provisioning.upsert(g);
+    try {
+      await this.provisioning.upsert(g);
+    } catch (e) {
+      this.log.error(`provision ${g.sipUser} failed: ${(e as Error).message}`);
+      throw new BadGatewayException(
+        `gateway saved but Asterisk provisioning failed: ${(e as Error).message}`,
+      );
+    }
     return this.view(g);
   }
 
@@ -107,24 +128,41 @@ export class GatewaysService implements OnApplicationBootstrap {
   }
 
   async update(id: string, dto: UpdateGatewayDto) {
-    await this.getEntity(id);
+    const g = await this.getEntity(id);
     const patch: Partial<NewGateway> = { updatedAt: new Date() };
-    if (dto.sipPassword !== undefined) patch.sipPassword = dto.sipPassword;
+    if (dto.sipPassword !== undefined)
+      patch.sipPasswordDigest = sipHa1(g.sipUser, dto.sipPassword);
     if (dto.enabled !== undefined) patch.enabled = dto.enabled;
 
-    const [g] = await this.db
+    const [updated] = await this.db
       .update(gateways)
       .set(patch)
       .where(eq(gateways.id, id))
       .returning();
-    if (g.enabled) await this.provisioning.upsert(g);
-    else await this.provisioning.remove(g.sipUser);
-    return this.view(g);
+    try {
+      if (updated.enabled) await this.provisioning.upsert(updated);
+      else await this.provisioning.remove(updated.sipUser);
+    } catch (e) {
+      this.log.error(
+        `provision ${updated.sipUser} failed: ${(e as Error).message}`,
+      );
+      throw new BadGatewayException(
+        `gateway updated but Asterisk provisioning failed: ${(e as Error).message}`,
+      );
+    }
+    return this.view(updated);
   }
 
   async remove(id: string) {
     const g = await this.getEntity(id);
-    await this.provisioning.remove(g.sipUser);
+    try {
+      await this.provisioning.remove(g.sipUser);
+    } catch (e) {
+      this.log.error(`remove ${g.sipUser} failed: ${(e as Error).message}`);
+      throw new BadGatewayException(
+        `could not remove Asterisk provisioning: ${(e as Error).message}`,
+      );
+    }
     await this.db.delete(gateways).where(eq(gateways.id, id));
   }
 

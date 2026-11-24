@@ -1,10 +1,15 @@
-import { Injectable, Logger, OnApplicationBootstrap } from "@nestjs/common";
-import { eq, inArray } from "drizzle-orm";
+import { BeforeApplicationShutdown, Injectable, Logger } from "@nestjs/common";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   InjectDrizzle,
   type Database,
 } from "../../database/database.module.js";
-import { calls, type CallStatus } from "@gsm2sip-telephony/database";
+import {
+  calls,
+  type Call,
+  type CallStatus,
+  type Transaction,
+} from "@gsm2sip-telephony/database";
 import { AriClient } from "../ari/ari.client.js";
 import {
   WebhooksService,
@@ -17,9 +22,10 @@ import {
   TERMINAL,
 } from "./call-status.js";
 import { CallSession, CallSessions } from "./call-sessions.js";
-import { buildAppDial } from "./dial-string.js";
+import { MediaGrantsService } from "../media-grants/media-grants.service.js";
+import { CallCallbacksService } from "./call-callbacks.service.js";
+import { APP_LEG_TIMEOUT_S } from "./call-origination.service.js";
 
-export const APP_LEG_TIMEOUT_S = 30;
 export const WATCHDOG_MS = (APP_LEG_TIMEOUT_S + 15) * 1000;
 
 /** One terminal event per call: the outcome-specific one, or call.completed. */
@@ -32,7 +38,7 @@ const TERMINAL_EVENT: Partial<Record<CallStatus, WebhookEvent>> = {
 
 /** Shared call operations used by both the ARI event handler and the HTTP API. */
 @Injectable()
-export class CallLifecycleService implements OnApplicationBootstrap {
+export class CallLifecycleService implements BeforeApplicationShutdown {
   private readonly log = new Logger(CallLifecycleService.name);
 
   constructor(
@@ -40,50 +46,25 @@ export class CallLifecycleService implements OnApplicationBootstrap {
     private readonly ari: AriClient,
     private readonly sessions: CallSessions,
     private readonly webhooks: WebhooksService,
+    private readonly grants: MediaGrantsService,
+    private readonly callNotifications: CallCallbacksService,
   ) {}
 
-  /** Live-call state is in memory only; calls left non-terminal by a restart can't be controlled any more. */
-  async onApplicationBootstrap() {
-    const orphaned = await this.db
-      .update(calls)
-      .set({ status: "failed", hangupSource: "control", endedAt: new Date() })
-      .where(
-        inArray(calls.status, [
-          "queued",
-          "ringing",
-          "in-progress",
-        ] as CallStatus[]),
-      )
-      .returning({ uuid: calls.uuid });
-    if (orphaned.length)
-      this.log.warn(
-        `marked ${orphaned.length} orphaned call(s) as failed after restart`,
-      );
-  }
-
-  /** Originate the application leg of a session. Throws if ARI refuses. */
-  async originateAppLeg(
-    s: CallSession,
-    channelId: string,
-    args: string,
-    application = s.application,
-    extraHeaders: string | null | undefined = s.extraHeaders,
-  ) {
-    await this.ari.originate({
-      endpoint: buildAppDial(application, {
-        callUuid: s.callUuid,
-        toNumber: s.toNumber,
-        fromNumber: s.fromNumber,
-        direction: s.direction,
-        gatewayEndpoint: s.gateway.sipUser,
-        extraHeaders,
-      }),
-      app: this.ari.app,
-      appArgs: args,
-      callerId: s.direction === "inbound" ? s.fromNumber : s.toNumber,
-      timeout: APP_LEG_TIMEOUT_S,
-      channelId,
-    });
+  /**
+   * SIGTERM: stop accepting new calls and close live ones cleanly. Without
+   * this the in-memory sessions vanish and the next boot's sweep marks their
+   * rows failed. `finalize()` hangs up both legs and writes the terminal state.
+   */
+  async beforeApplicationShutdown(signal?: string) {
+    this.sessions.beginDrain();
+    const live = this.sessions.list();
+    if (!live.length) return;
+    this.log.log(
+      `draining ${live.length} live call(s) on ${signal ?? "shutdown"}`,
+    );
+    await Promise.all(
+      live.map((s) => this.safeFinalize(s, { cause: 16, source: "api" })),
+    );
   }
 
   armWatchdog(s: CallSession, ms: number, source: HangupSource = "timeout") {
@@ -99,37 +80,77 @@ export class CallLifecycleService implements OnApplicationBootstrap {
     s.watchdog = undefined;
   }
 
-  async setStatus(callUuid: string, status: CallStatus) {
-    await this.db.update(calls).set({ status }).where(eq(calls.uuid, callUuid));
-  }
-
-  /** Re-read the stored row and POST it; the webhook payload is always the DB row. */
-  async emitRecorded(s: CallSession, event: WebhookEvent) {
-    const [call] = await this.db
-      .select()
-      .from(calls)
-      .where(eq(calls.uuid, s.callUuid))
-      .limit(1);
-    if (call) this.webhooks.emit(s.application.webhookUrl, event, call);
+  /** Queue the stored row's webhook in the caller's transaction. */
+  async enqueueRecorded(
+    tx: Transaction,
+    s: CallSession,
+    event: WebhookEvent,
+    call: Call,
+  ) {
+    await this.webhooks.enqueue(
+      tx,
+      s.application.webhookUrl,
+      event,
+      call,
+      s.callUuid,
+    );
+    return call;
   }
 
   /** Alerting: emitted once per call even though ARI can repeat ChannelStateChange. */
   async markRinging(s: CallSession) {
-    if (s.ringingNotified) return;
+    if (s.ringingNotified || s.ended) return;
+    // Conditional: a late Ringing event must never move an answered call back.
+    const call = await this.db.transaction(async (tx) => {
+      const [call] = await tx
+        .update(calls)
+        .set({ status: "ringing" })
+        .where(
+          and(
+            eq(calls.uuid, s.callUuid),
+            inArray(calls.status, ["queued", "ringing"] as CallStatus[]),
+          ),
+        )
+        .returning();
+      if (!call) return null;
+      return this.enqueueRecorded(tx, s, "call.ringing", call);
+    });
+    // Set after the write so a DB failure can be retried; a no-op update
+    // (already answered/terminal) must not be retried.
     s.ringingNotified = true;
-    await this.setStatus(s.callUuid, "ringing");
-    await this.emitRecorded(s, "call.ringing");
+    if (!call) return;
+    this.webhooks.notify();
+    this.callNotifications.ring(s, call);
   }
 
   async markAnswered(s: CallSession) {
-    if (s.answered) return;
+    if (s.answered || s.ended) return;
+    // Set before the write on purpose: if the DB write fails, the session still
+    // knows the call was answered, so finalize() records it as completed rather
+    // than failed. answeredAt may stay null in that rare case.
     s.answered = true;
     this.clearWatchdog(s);
-    await this.db
-      .update(calls)
-      .set({ status: "in-progress", answeredAt: new Date() })
-      .where(eq(calls.uuid, s.callUuid));
-    await this.emitRecorded(s, "call.answered");
+    // Conditional: finalize() may have written a terminal state concurrently.
+    const call = await this.db.transaction(async (tx) => {
+      const [call] = await tx
+        .update(calls)
+        .set({ status: "in-progress", answeredAt: new Date() })
+        .where(
+          and(
+            eq(calls.uuid, s.callUuid),
+            inArray(calls.status, [
+              "queued",
+              "ringing",
+              "in-progress",
+            ] as CallStatus[]),
+          ),
+        )
+        .returning();
+      if (!call) return null;
+      return this.enqueueRecorded(tx, s, "call.answered", call);
+    });
+    if (!call) return;
+    this.webhooks.notify();
   }
 
   /** Fire-and-forget teardown for timers/event handlers: never rejects. */
@@ -157,35 +178,65 @@ export class CallLifecycleService implements OnApplicationBootstrap {
       this.ari.hangup(s.appChannelId, q850),
     ];
     if (pendingChannel) hangups.push(this.ari.hangup(pendingChannel, q850));
-    await Promise.all(hangups);
-    if (s.bridgeId) await this.ari.destroyBridge(s.bridgeId);
-
-    await this.db
-      .update(calls)
-      .set({
-        status: resolveEndStatus({
-          direction: s.direction,
-          answered: s.answered,
-          cause: end.cause,
-          source: end.source,
-        }),
-        hangupCause: end.cause,
-        hangupSource: end.source,
-        endedAt: new Date(),
-      })
-      .where(eq(calls.uuid, s.callUuid));
-    const [call] = await this.db
-      .select()
-      .from(calls)
-      .where(eq(calls.uuid, s.callUuid))
-      .limit(1);
-    if (call) {
-      const event = TERMINAL_EVENT[call.status] ?? "call.completed";
-      this.webhooks.emit(s.application.webhookUrl, event, call);
-    }
-    this.log.log(
-      `call ${s.callUuid} ${call?.status} (cause=${end.cause} by ${end.source})`,
+    // ARI may already be unreachable during shutdown; the record still has to
+    // close, otherwise the next boot's sweep marks the call failed.
+    await Promise.all(hangups).catch((e) =>
+      this.log.warn(
+        `call ${s.callUuid}: hangup failed: ${(e as Error).message}`,
+      ),
     );
+    if (s.bridgeId)
+      await this.ari
+        .destroyBridge(s.bridgeId)
+        .catch((e) =>
+          this.log.warn(
+            `call ${s.callUuid}: bridge cleanup failed: ${(e as Error).message}`,
+          ),
+        );
+    void this.grants.deleteForCall(s.callUuid);
+
+    try {
+      const call = await this.db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(calls)
+          .set({
+            status: resolveEndStatus({
+              direction: s.direction,
+              answered: s.answered,
+              cause: end.cause,
+              source: end.source,
+            }),
+            hangupCause: end.cause,
+            hangupSource: end.source,
+            endedAt: new Date(),
+          })
+          .where(eq(calls.uuid, s.callUuid))
+          .returning();
+        if (row) {
+          const event = TERMINAL_EVENT[row.status] ?? "call.completed";
+          await this.webhooks.enqueue(
+            tx,
+            s.application.webhookUrl,
+            event,
+            row,
+            s.callUuid,
+          );
+        }
+        return row;
+      });
+      if (call) {
+        this.webhooks.notify();
+        this.callNotifications.hangup(s, call);
+      }
+      this.log.log(
+        `call ${s.callUuid} ${call?.status} (cause=${end.cause} by ${end.source})`,
+      );
+    } catch (e) {
+      // The legs are already down; sweepOrphanedLiveCalls() will close the row.
+      this.log.error(
+        `call ${s.callUuid}: could not close record: ${(e as Error).message}`,
+      );
+    }
   }
 
   isTerminal(status: CallStatus) {

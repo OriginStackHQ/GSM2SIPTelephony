@@ -11,6 +11,11 @@ export const envSchema = z
       .enum(["development", "production", "test"])
       .default("development"),
     PORT: z.coerce.number().int().positive().default(3080),
+    /** Structured JSON logs (true) or human-readable logs (false). */
+    LOG_JSON: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((v) => v === "true"),
 
     DATABASE_URL: z
       .url()
@@ -31,6 +36,29 @@ export const envSchema = z
 
     CALL_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
     MESSAGE_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
+    /** Outbox consumer inbox records; keep longer than any redelivery or requeue. */
+    OUTBOX_INBOX_RETENTION_DAYS: z.coerce.number().int().min(0).default(30),
+    /** Dead-lettered webhook events; 0 keeps them forever. */
+    OUTBOX_DEAD_LETTER_RETENTION_DAYS: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .default(14),
+
+    /** AES-256-GCM key for Answer-URL secrets; base64 or any 32+ char string. */
+    WS_CREDENTIAL_KEY: z.string().min(32),
+    /** Comma-separated hosts exempt from the private-range SSRF check. */
+    WS_ALLOWED_HOSTS: z.string().default(""),
+    /** Permit ws:// and http:// Answer URLs (local development only). */
+    ALLOW_INSECURE_WS: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((v) => v === "true"),
+    ANSWER_URL_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+    /** Shared secret the edge presents as `x-edge-token` on internal endpoints. */
+    MEDIA_EDGE_TOKEN: z.string().min(16).optional(),
+    /** Optional edge health URL; when set, `/health` checks the media edge too. */
+    MEDIA_EDGE_HEALTH_URL: z.url().optional(),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") return;
@@ -39,6 +67,12 @@ export const envSchema = z
         code: "custom",
         path: ["ARI_PASSWORD"],
         message: "ARI_PASSWORD is required in production",
+      });
+    if (!env.MEDIA_EDGE_TOKEN)
+      ctx.addIssue({
+        code: "custom",
+        path: ["MEDIA_EDGE_TOKEN"],
+        message: "MEDIA_EDGE_TOKEN is required in production",
       });
   });
 

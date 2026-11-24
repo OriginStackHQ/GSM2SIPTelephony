@@ -1,6 +1,11 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import {
+  HttpClient,
+  HttpResponseError,
+  InjectHttpClient,
+} from "@nestjs/http-client";
+import {
   AriChannel,
   AriError,
   OriginateParams,
@@ -14,16 +19,13 @@ type Query = Record<string, string | number | boolean | undefined>;
 @Injectable()
 export class AriClient {
   private readonly log = new Logger(AriClient.name);
-  private readonly base: string;
-  private readonly auth: string;
   readonly app: string;
 
-  constructor(config: ConfigService<AppConfig, true>) {
-    this.base = `${config.getOrThrow("ari.url", { infer: true })}/ari`;
+  constructor(
+    @InjectHttpClient("ari") private readonly http: HttpClient,
+    config: ConfigService<AppConfig, true>,
+  ) {
     this.app = config.getOrThrow("ari.app", { infer: true });
-    const user = config.getOrThrow("ari.user", { infer: true });
-    const pass = config.getOrThrow("ari.password", { infer: true });
-    this.auth = "Basic " + Buffer.from(`${user}:${pass}`).toString("base64");
   }
 
   private async request<T = unknown>(
@@ -31,20 +33,24 @@ export class AriClient {
     path: string,
     opts: { query?: Query; body?: unknown; timeoutMs?: number } = {},
   ): Promise<T> {
-    const url = new URL(this.base + path);
-    for (const [k, v] of Object.entries(opts.query ?? {})) {
-      if (v !== undefined) url.searchParams.set(k, String(v));
+    try {
+      const res = await this.http.request<T>(path, {
+        method,
+        query: opts.query,
+        ...(opts.body !== undefined ? { json: opts.body } : {}),
+        timeout: opts.timeoutMs ?? 10_000,
+        retry: false,
+        redirect: "error",
+      });
+      return res.data;
+    } catch (e) {
+      if (e instanceof HttpResponseError) {
+        const detail =
+          typeof e.body === "string" ? e.body : JSON.stringify(e.body ?? "");
+        throw new AriError(e.status, `${method} ${path}`, detail.slice(0, 300));
+      }
+      throw e;
     }
-    const res = await fetch(url, {
-      method,
-      headers: { Authorization: this.auth, "Content-Type": "application/json" },
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
-    });
-    const text = await res.text();
-    if (!res.ok)
-      throw new AriError(res.status, `${method} ${path}`, text.slice(0, 300));
-    return (text ? JSON.parse(text) : undefined) as T;
   }
 
   /** Run a cleanup call; a 404 just means the object is already gone. */
@@ -58,6 +64,19 @@ export class AriClient {
   }
 
   // ---- channels -------------------------------------------------------
+
+  /** `null` when the channel is already gone (404). */
+  async getChannel(channelId: string): Promise<AriChannel | null> {
+    try {
+      return await this.request<AriChannel>(
+        "GET",
+        `/channels/${encodeURIComponent(channelId)}`,
+      );
+    } catch (e) {
+      if (e instanceof AriError && e.status === 404) return null;
+      throw e;
+    }
+  }
 
   originate(p: OriginateParams): Promise<AriChannel> {
     return this.request<AriChannel>("POST", "/channels", {
@@ -93,6 +112,15 @@ export class AriClient {
       this.request("DELETE", `/channels/${encodeURIComponent(channelId)}`, {
         query: { reason_code: reasonCode },
       }),
+    );
+  }
+
+  /** Send DTMF to a live channel (used by the edge's `sendDTMF`). */
+  sendDtmf(channelId: string, digits: string) {
+    return this.request(
+      "POST",
+      `/channels/${encodeURIComponent(channelId)}/dtmf`,
+      { query: { dtmf: digits } },
     );
   }
 

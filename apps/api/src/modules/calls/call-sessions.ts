@@ -19,14 +19,14 @@ export interface CallSession {
   ended: boolean;
   /** call.ringing is emitted once even if ARI repeats the Ringing state. */
   ringingNotified?: boolean;
-  /** Effective Plivo-style `key1=value1,key2=value2` context for the current application leg. */
-  extraHeaders?: string | null;
+  /** Effective `key1=value1,key2=value2` context for the current application leg. */
+  extraHeaders: string | null;
   watchdog?: NodeJS.Timeout;
   /** Replacement application leg in flight (transfer); applied when it answers. */
   pendingTransfer?: {
     channelId: string;
     application: Application;
-    extraHeaders?: string | null;
+    extraHeaders: string | null;
     /** Cleared if the replacement leg never answers. */
     timer?: NodeJS.Timeout;
   };
@@ -34,7 +34,7 @@ export interface CallSession {
 
 type Role = "gsm" | "app";
 
-/** In-memory index of live calls. Lost on restart: see CallLifecycleService.onApplicationBootstrap. */
+/** In-memory index of live calls. Lost on restart: see CallSweeperService. */
 @Injectable()
 export class CallSessions {
   private readonly byCall = new Map<string, CallSession>();
@@ -42,6 +42,20 @@ export class CallSessions {
     string,
     { session: CallSession; role: Role }
   >();
+  private draining = false;
+
+  /** Stop accepting new calls; live ones are finalized by CallLifecycleService. */
+  beginDrain() {
+    this.draining = true;
+  }
+
+  isDraining() {
+    return this.draining;
+  }
+
+  list(): CallSession[] {
+    return [...this.byCall.values()];
+  }
 
   add(s: CallSession) {
     this.byCall.set(s.callUuid, s);
@@ -69,9 +83,5 @@ export class CallSessions {
     this.byCall.delete(s.callUuid);
     for (const [id, v] of this.byChannel)
       if (v.session === s) this.byChannel.delete(id);
-  }
-
-  get size() {
-    return this.byCall.size;
   }
 }

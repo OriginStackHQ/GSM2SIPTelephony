@@ -1,6 +1,7 @@
 import {
   Global,
   Inject,
+  Logger,
   Module,
   type OnApplicationShutdown,
 } from "@nestjs/common";
@@ -43,7 +44,10 @@ class PoolCloser implements OnApplicationShutdown {
       inject: [ConfigService],
       useFactory: (config: ConfigService<AppConfig, true>) => {
         const { url } = config.getOrThrow<AppConfig["db"]>("db");
-        return createPool({ connectionString: url });
+        const logger = new Logger("PgPool");
+        return createPool({ connectionString: url }, (err) =>
+          logger.error(err.message),
+        );
       },
     },
     {

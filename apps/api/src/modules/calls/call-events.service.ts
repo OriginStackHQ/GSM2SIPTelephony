@@ -23,8 +23,10 @@ import type {
   StasisStartEvent,
 } from "../ari/ari.types.js";
 import { CallLifecycleService, WATCHDOG_MS } from "./call-lifecycle.service.js";
+import { CallOriginationService } from "./call-origination.service.js";
 import { CallSession, CallSessions } from "./call-sessions.js";
 import { normalizeEndpoint } from "./dial-string.js";
+import { AnswerUrlError } from "./answer-url.service.js";
 
 /**
  * Reacts to ARI events. Stasis args (see extensions.conf and CallsService):
@@ -42,6 +44,7 @@ export class CallEventsService {
     private readonly ari: AriClient,
     private readonly sessions: CallSessions,
     private readonly life: CallLifecycleService,
+    private readonly origination: CallOriginationService,
   ) {}
 
   @OnEvent("ari.StasisStart")
@@ -138,34 +141,28 @@ export class CallEventsService {
       applicationId: app?.id ?? null,
     };
 
-    if (!gateway || !num?.enabled || !app?.enabled) {
+    if (
+      !gateway ||
+      !num?.enabled ||
+      num.gatewayId !== gateway.id ||
+      !app?.enabled
+    ) {
       await this.db.insert(calls).values({
         ...base,
+        gatewayId: gateway?.id ?? null,
         status: "failed",
         hangupSource: "unrouted",
         hangupCause: 21,
         endedAt: new Date(),
       });
       this.log.warn(
-        `unrouted inbound call to ${to} via ${endpoint}: hangup 21`,
+        `unrouted inbound call to ${to} via ${endpoint}: ` +
+          "unknown number/gateway, gateway mismatch, or disabled app; hangup 21",
       );
       await this.ari.hangup(gsmChannelId, 21);
       return;
     }
 
-    try {
-      await this.db.insert(calls).values({ ...base, status: "ringing" });
-    } catch (e) {
-      if (isUniqueViolation(e)) {
-        // calls_one_live_per_number: the number is already on a call; 486 BUSY.
-        this.log.warn(
-          `inbound call to ${to} via ${endpoint}: number busy (486)`,
-        );
-        await this.ari.hangup(gsmChannelId, 17);
-        return;
-      }
-      throw e;
-    }
     const session: CallSession = {
       callUuid,
       direction: "inbound",
@@ -177,27 +174,65 @@ export class CallEventsService {
       toNumber: to,
       answered: false,
       ended: false,
-      extraHeaders: app.extraHeaders ?? null,
+      extraHeaders: app.extraHeaders,
     };
+    try {
+      await this.db.transaction(async (tx) => {
+        const [call] = await tx
+          .insert(calls)
+          .values({ ...base, status: "ringing" })
+          .returning();
+        await this.life.enqueueRecorded(tx, session, "call.initiated", call);
+      });
+    } catch (e) {
+      if (isUniqueViolation(e)) {
+        // calls_one_live_per_number: the number is already on a call; 486 BUSY.
+        this.log.warn(
+          `inbound call to ${to} via ${endpoint}: number busy (486)`,
+        );
+        await this.ari.hangup(gsmChannelId, 17);
+        return;
+      }
+      throw e;
+    }
     this.sessions.add(session);
-    await this.life.emitRecorded(session, "call.initiated");
+    if (session.ended) return;
+    // The caller can hang up while the call row is being written; that
+    // ChannelDestroyed arrives before the session exists, so check the
+    // channel once more before ringing/originating an app leg.
+    if (!(await this.ari.getChannel(gsmChannelId))) {
+      await this.life.safeFinalize(session, { cause: 16, source: "gsm" });
+      return;
+    }
     await this.life.markRinging(session);
+    if (session.ended) return;
 
     // Without 180 the gateway gives up after ~30 s of silence ("no ringing from the server").
     await this.ari.ring(gsmChannelId);
+    if (session.ended) return;
     session.bridgeId = (await this.ari.createBridge(`call-${callUuid}`)).id;
+    if (session.ended) {
+      // The caller hung up while the bridge was being created; finalize() ran
+      // before bridgeId existed, so drop it here.
+      await this.ari.destroyBridge(session.bridgeId);
+      return;
+    }
     this.life.armWatchdog(session, WATCHDOG_MS);
     try {
-      await this.life.originateAppLeg(
+      await this.origination.originateAppLeg(
         session,
         session.appChannelId,
         `app-leg,${callUuid}`,
       );
+      if (session.ended) await this.ari.hangup(session.appChannelId, 16);
     } catch (e) {
       this.log.error(
         `application leg refused for ${app.name}: ${(e as Error).message}`,
       );
-      await this.life.safeFinalize(session, { cause: 38, source: "app" });
+      await this.life.safeFinalize(session, {
+        cause: 38,
+        source: e instanceof AnswerUrlError ? "answer_url" : "app",
+      });
     }
   }
 
@@ -210,16 +245,30 @@ export class CallEventsService {
 
     // The remote party picked up. Bring the application leg up and bridge once it answers.
     await this.life.markAnswered(s);
+    if (s.ended) return;
     s.bridgeId = (await this.ari.createBridge(`call-${callUuid}`)).id;
+    if (s.ended) {
+      await this.ari.destroyBridge(s.bridgeId);
+      return;
+    }
     await this.ari.addToBridge(s.bridgeId, [gsmChannelId]);
+    if (s.ended) return; // finalize() destroys the bridge
     this.life.armWatchdog(s, WATCHDOG_MS); // app leg must come up
     try {
-      await this.life.originateAppLeg(s, s.appChannelId, `app-leg,${callUuid}`);
+      await this.origination.originateAppLeg(
+        s,
+        s.appChannelId,
+        `app-leg,${callUuid}`,
+      );
+      if (s.ended) await this.ari.hangup(s.appChannelId, 16);
     } catch (e) {
       this.log.error(
         `application leg refused for ${s.application.name}: ${(e as Error).message}`,
       );
-      await this.life.safeFinalize(s, { cause: 38, source: "app" });
+      await this.life.safeFinalize(s, {
+        cause: 38,
+        source: e instanceof AnswerUrlError ? "answer_url" : "app",
+      });
     }
   }
 
@@ -231,7 +280,11 @@ export class CallEventsService {
     }
 
     if (s.direction === "inbound") {
-      await this.ari.answer(s.gsmChannelId); // caller hears the bot from here on
+      await this.ari.answer(s.gsmChannelId); // caller hears the application from here on
+      if (s.ended) {
+        await this.ari.hangup(appChannelId, 16);
+        return;
+      }
       await this.ari.addToBridge(s.bridgeId, [s.gsmChannelId, appChannelId]);
       await this.life.markAnswered(s);
     } else {
@@ -252,22 +305,47 @@ export class CallEventsService {
       return;
     }
 
-    const old = s.appChannelId;
+    const previous = s.appChannelId;
     const pending = s.pendingTransfer;
     if (pending.timer) clearTimeout(pending.timer);
+
+    // Join the replacement leg BEFORE retiring the previous one: if the bridge
+    // rejects it, the call keeps its current application instead of dying.
+    try {
+      await this.ari.addToBridge(s.bridgeId, [newChannelId]);
+    } catch (e) {
+      s.pendingTransfer = undefined;
+      this.log.warn(
+        `transfer leg ${newChannelId} for ${callUuid} could not join the bridge: ${(e as Error).message}`,
+      );
+      await this.ari.hangup(newChannelId, 16);
+      return;
+    }
+    if (s.ended) {
+      await this.ari.hangup(newChannelId, 16);
+      return;
+    }
+
     s.application = pending.application;
-    s.extraHeaders = pending.extraHeaders ?? null;
+    s.extraHeaders = pending.extraHeaders;
     s.pendingTransfer = undefined;
-    this.sessions.unbind(old); // retire first so its ChannelDestroyed doesn't end the call
+    this.sessions.unbind(previous); // retire first so its ChannelDestroyed doesn't end the call
     s.appChannelId = newChannelId;
     this.sessions.bind(newChannelId, s, "app");
-    await this.ari.addToBridge(s.bridgeId, [newChannelId]);
-    await this.ari.removeFromBridge(s.bridgeId, old);
-    await this.ari.hangup(old, 16);
-    await this.db
-      .update(calls)
-      .set({ applicationId: s.application.id })
-      .where(eq(calls.uuid, callUuid));
+    await this.ari.removeFromBridge(s.bridgeId, previous);
+    await this.ari.hangup(previous, 16);
+    // The media transfer already succeeded; a DB hiccup must not tear the
+    // call down through onStasisStart's catch.
+    try {
+      await this.db
+        .update(calls)
+        .set({ applicationId: s.application.id })
+        .where(eq(calls.uuid, callUuid));
+    } catch (e) {
+      this.log.error(
+        `call ${callUuid}: could not record transfer to ${s.application.name}: ${(e as Error).message}`,
+      );
+    }
     this.log.log(
       `call ${callUuid} transferred to application ${s.application.name}`,
     );

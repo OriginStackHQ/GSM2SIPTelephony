@@ -8,8 +8,8 @@ export const sendMessageSchema = z.strictObject({
   toNumber: e164,
   /** Up to ~10 concatenated parts. */
   text: z.string().min(1).max(1600),
-  /** If given, the application must be authorised to use `fromNumber`. */
-  applicationId: z.uuid().optional(),
+  /** The application that owns this send; it must be authorised for `fromNumber`. */
+  applicationId: z.uuid(),
 });
 
 export class SendMessageDto extends createZodDto(sendMessageSchema) {}

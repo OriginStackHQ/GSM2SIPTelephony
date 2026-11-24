@@ -1,7 +1,7 @@
 import type { CallDirection, CallStatus } from "@gsm2sip-telephony/database";
 
 export type HangupSource =
-  "gsm" | "app" | "api" | "timeout" | "unrouted" | "control";
+  "gsm" | "app" | "api" | "timeout" | "unrouted" | "control" | "answer_url";
 
 export interface EndInput {
   direction: CallDirection;
@@ -21,7 +21,12 @@ export function resolveEndStatus(i: EndInput): CallStatus {
   if (i.answered) return "completed";
   if (i.source === "api") return "cancelled";
   if (i.source === "timeout") return "no-answer";
-  if (i.source === "unrouted" || i.source === "control") return "failed";
+  if (
+    i.source === "unrouted" ||
+    i.source === "control" ||
+    i.source === "answer_url"
+  )
+    return "failed";
 
   if (i.direction === "outbound") {
     if (i.cause === 17) return "busy";

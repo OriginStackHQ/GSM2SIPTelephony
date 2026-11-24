@@ -6,14 +6,16 @@ import {
   HttpCode,
   Param,
   ParseIntPipe,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
 } from "@nestjs/common";
-import { ApiSecurity } from "@nestjs/swagger";
+import { ApiSecurity, ApiTags } from "@nestjs/swagger";
 import { CreateNumberDto, UpdateNumberDto } from "./dto/numbers.dto.js";
 import { NumbersService } from "./numbers.service.js";
 
+@ApiTags("numbers")
 @ApiSecurity("api-key")
 @Controller("v1/numbers")
 export class NumbersController {
@@ -23,7 +25,8 @@ export class NumbersController {
     return this.svc.create(dto);
   }
   @Get() list(
-    @Query("gatewayId") gatewayId?: string,
+    @Query("gatewayId", new ParseUUIDPipe({ optional: true }))
+    gatewayId?: string,
     @Query("limit", new ParseIntPipe({ optional: true })) limit?: number,
   ) {
     return this.svc.list(gatewayId, limit);

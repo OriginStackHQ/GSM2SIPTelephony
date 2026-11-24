@@ -3,9 +3,14 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { clampLimit } from "../../common/utils/pagination.js";
 import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
+import {
+  deriveKey,
+  encryptSecret,
+} from "../../common/utils/secret-box.js";
 import {
   InjectDrizzle,
   type Database,
@@ -14,48 +19,157 @@ import {
   applications,
   numbers,
   routes,
+  type Application,
   type NewApplication,
   type NumberEntity,
   type RouteDirection,
 } from "@gsm2sip-telephony/database";
+import { AppConfig } from "../../config/configuration.js";
+import { normalizeExtraHeaders } from "../calls/extra-headers.js";
 import {
   AddRouteDto,
   CreateApplicationDto,
+  setUrlPolicy,
   UpdateApplicationDto,
 } from "./dto/applications.dto.js";
-import { isValidTargetUri } from "./target-uri.js";
+import { canonicalContentType, contentTypeProblem } from "./content-type.js";
+import { answerUrlProblem } from "./answer-url.js";
+
+/** API view: never leaks the encrypted secret; the flag says whether one is set. */
+export type PublicApplication = Omit<Application, "callbackSecret"> & {
+  hasCallbackSecret: boolean;
+  /** Returned only by `create`, once, so the operator can sign requests. */
+  callbackSecret?: string;
+};
+
+export function toPublicApplication(
+  app: Application,
+  revealedSecret?: string,
+): PublicApplication {
+  const { callbackSecret, ...rest } = app;
+  return {
+    ...rest,
+    hasCallbackSecret: Boolean(callbackSecret),
+    ...(revealedSecret ? { callbackSecret: revealedSecret } : {}),
+  };
+}
+
+/** PATCH semantics: only `undefined` falls back; `null` is an explicit value. */
+const pick = <T>(
+  next: T | undefined,
+  current: T,
+  map: (value: T) => T = (value) => value,
+): T => (next !== undefined ? map(next) : current);
+
+type CallbackField =
+  | "statusCallbackUrl"
+  | "statusCallbackMethod"
+  | "ringUrl"
+  | "ringMethod"
+  | "hangupUrl"
+  | "hangupMethod"
+  | "messageUrl"
+  | "messageMethod"
+  | "webhookUrl";
+
+function callbackValues(
+  dto: CreateApplicationDto,
+): Pick<NewApplication, CallbackField> {
+  return {
+    statusCallbackUrl: dto.statusCallbackUrl ?? null,
+    statusCallbackMethod: dto.statusCallbackMethod ?? "POST",
+    ringUrl: dto.ringUrl ?? null,
+    ringMethod: dto.ringMethod ?? "POST",
+    hangupUrl: dto.hangupUrl ?? null,
+    hangupMethod: dto.hangupMethod ?? "POST",
+    messageUrl: dto.messageUrl ?? null,
+    messageMethod: dto.messageMethod ?? "POST",
+    webhookUrl: dto.webhookUrl ?? null,
+  };
+}
+
+function callbackPatch(
+  dto: UpdateApplicationDto,
+): Partial<Pick<NewApplication, CallbackField>> {
+  const patch: Partial<Pick<NewApplication, CallbackField>> = {};
+  if (dto.statusCallbackUrl !== undefined)
+    patch.statusCallbackUrl = dto.statusCallbackUrl;
+  if (dto.statusCallbackMethod !== undefined)
+    patch.statusCallbackMethod = dto.statusCallbackMethod;
+  if (dto.ringUrl !== undefined) patch.ringUrl = dto.ringUrl;
+  if (dto.ringMethod !== undefined) patch.ringMethod = dto.ringMethod;
+  if (dto.hangupUrl !== undefined) patch.hangupUrl = dto.hangupUrl;
+  if (dto.hangupMethod !== undefined) patch.hangupMethod = dto.hangupMethod;
+  if (dto.messageUrl !== undefined) patch.messageUrl = dto.messageUrl;
+  if (dto.messageMethod !== undefined) patch.messageMethod = dto.messageMethod;
+  if (dto.webhookUrl !== undefined) patch.webhookUrl = dto.webhookUrl;
+  return patch;
+}
 
 @Injectable()
 export class ApplicationsService {
-  constructor(@InjectDrizzle() private readonly db: Database) {}
+  private readonly key: Buffer;
+  private readonly allowInsecureWs: boolean;
 
-  async create(dto: CreateApplicationDto) {
+  constructor(
+    @InjectDrizzle() private readonly db: Database,
+    config: ConfigService<AppConfig, true>,
+  ) {
+    this.key = deriveKey(
+      config.getOrThrow("security.credentialKey", { infer: true }),
+    );
+    this.allowInsecureWs = config.getOrThrow("security.allowInsecureWs", {
+      infer: true,
+    });
+    setUrlPolicy({ allowInsecure: this.allowInsecureWs });
+  }
+
+  async create(dto: CreateApplicationDto): Promise<PublicApplication> {
+    const isWebsocket = dto.targetType === "websocket";
+    const uriProblem = answerUrlProblem(dto.targetType, dto.answerUrl, {
+      allowInsecure: this.allowInsecureWs,
+    });
+    if (uriProblem) throw new BadRequestException(uriProblem);
+    if (!isWebsocket && dto.contentType !== undefined)
+      throw new BadRequestException(
+        "contentType is only for websocket applications",
+      );
+    const secret = dto.callbackSecret;
     try {
       const [app] = await this.db
         .insert(applications)
         .values({
           name: dto.name,
           targetType: dto.targetType,
-          targetUri: dto.targetUri,
-          webhookUrl: dto.webhookUrl ?? null,
-          extraHeaders: dto.extraHeaders ?? null,
+          answerUrl: dto.answerUrl,
+          answerMethod: dto.answerMethod ?? "POST",
+          callbackSecret: encryptSecret(secret, this.key),
+          contentType: isWebsocket
+            ? canonicalContentType(dto.contentType)
+            : null,
+          bidirectional: dto.bidirectional ?? false,
+          keepCallAlive: dto.keepCallAlive ?? false,
+          ...callbackValues(dto),
+          extraHeaders: normalizeExtraHeaders(dto.extraHeaders),
         })
         .returning();
-      return app;
+      return toPublicApplication(app, isWebsocket ? secret : undefined);
     } catch (e) {
       rethrowUniqueViolation(e, "application name already exists");
     }
   }
 
-  list(limit = 200) {
-    return this.db
+  async list(limit = 200): Promise<PublicApplication[]> {
+    const rows = await this.db
       .select()
       .from(applications)
       .orderBy(asc(applications.createdAt))
       .limit(clampLimit(limit));
+    return rows.map((a) => toPublicApplication(a));
   }
 
-  async get(id: string) {
+  /** Internal full row (encrypted secrets included) for call resolution. */
+  async getEntity(id: string): Promise<Application> {
     const [app] = await this.db
       .select()
       .from(applications)
@@ -65,19 +179,65 @@ export class ApplicationsService {
     return app;
   }
 
-  async update(id: string, dto: UpdateApplicationDto) {
-    const app = await this.get(id);
-    const patch: Partial<NewApplication> = { updatedAt: new Date() };
-    if (dto.name !== undefined) patch.name = dto.name;
-    if (dto.targetUri !== undefined) {
-      if (!isValidTargetUri(app.targetType, dto.targetUri))
-        throw new BadRequestException(
-          `invalid targetUri for ${app.targetType}`,
-        );
-      patch.targetUri = dto.targetUri;
+  async get(id: string): Promise<PublicApplication> {
+    return toPublicApplication(await this.getEntity(id));
+  }
+
+  async update(
+    id: string,
+    dto: UpdateApplicationDto,
+  ): Promise<PublicApplication> {
+    const app = await this.getEntity(id);
+    const patch: Partial<NewApplication> = {
+      updatedAt: new Date(),
+      ...callbackPatch(dto),
+    };
+
+    const targetType = app.targetType;
+    const answerUrl = pick(dto.answerUrl, app.answerUrl);
+    const contentType = pick(dto.contentType, app.contentType);
+    const extraHeaders = pick(
+      dto.extraHeaders,
+      app.extraHeaders,
+      normalizeExtraHeaders,
+    );
+
+    if (
+      targetType === "sip" &&
+      dto.contentType !== undefined &&
+      dto.contentType !== null
+    )
+      throw new BadRequestException(
+        "contentType is only for websocket applications",
+      );
+
+    // callbackSecret may be rotated but never cleared (the DTO rejects null).
+    // An app without one can still be updated; its callbacks stay unsigned
+    // until a secret is supplied.
+
+    const uriProblem = answerUrlProblem(targetType, answerUrl, {
+      allowInsecure: this.allowInsecureWs,
+    });
+    if (uriProblem) throw new BadRequestException(uriProblem);
+    if (targetType === "websocket") {
+      const ct = contentTypeProblem(contentType);
+      if (ct) throw new BadRequestException(ct);
     }
-    if (dto.webhookUrl !== undefined) patch.webhookUrl = dto.webhookUrl;
-    if (dto.extraHeaders !== undefined) patch.extraHeaders = dto.extraHeaders;
+
+    if (dto.name !== undefined) patch.name = dto.name;
+    if (dto.answerUrl !== undefined) patch.answerUrl = dto.answerUrl;
+    if (dto.answerMethod !== undefined) patch.answerMethod = dto.answerMethod;
+    if (dto.callbackSecret !== undefined)
+      patch.callbackSecret = encryptSecret(dto.callbackSecret, this.key);
+    if (dto.contentType !== undefined)
+      patch.contentType = dto.contentType
+        ? canonicalContentType(dto.contentType)
+        : null;
+    if (dto.bidirectional !== undefined)
+      patch.bidirectional = dto.bidirectional;
+    if (dto.keepCallAlive !== undefined)
+      patch.keepCallAlive = dto.keepCallAlive;
+    if (dto.extraHeaders !== undefined) patch.extraHeaders = extraHeaders;
     if (dto.enabled !== undefined) patch.enabled = dto.enabled;
 
     try {
@@ -86,19 +246,19 @@ export class ApplicationsService {
         .set(patch)
         .where(eq(applications.id, id))
         .returning();
-      return updated;
+      return toPublicApplication(updated);
     } catch (e) {
       rethrowUniqueViolation(e, "application name already exists");
     }
   }
 
   async remove(id: string) {
-    await this.get(id);
+    await this.getEntity(id);
     await this.db.delete(applications).where(eq(applications.id, id));
   }
 
   async addRoute(id: string, dto: AddRouteDto) {
-    await this.get(id);
+    await this.getEntity(id);
     const [number] = await this.db
       .select({ msisdn: numbers.msisdn })
       .from(numbers)

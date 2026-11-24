@@ -3,109 +3,54 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
-  Logger,
   NotFoundException,
-  OnApplicationBootstrap,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { OnEvent } from "@nestjs/event-emitter";
-import { Cron } from "@nestjs/schedule";
 import { randomUUID } from "crypto";
-import { and, desc, eq, lt } from "drizzle-orm";
-import { isE164 } from "../../common/utils/e164.js";
-import { clampLimit } from "../../common/utils/pagination.js";
-import { isUuid } from "../../common/utils/uuid.js";
+import { and, desc, eq, sql } from "drizzle-orm";
+import {
+  clampLimit,
+  decodeCursor,
+  encodeCursor,
+} from "../../common/utils/pagination.js";
 import {
   InjectDrizzle,
   type Database,
 } from "../../database/database.module.js";
 import {
-  gateways,
+  applications,
   messages,
-  numbers,
+  type Application,
   type Message,
   type MessageDirection,
-  type MessageStatus,
-  type NewMessage,
+  type Transaction,
 } from "@gsm2sip-telephony/database";
 import { ApplicationsService } from "../applications/applications.service.js";
 import { AriClient } from "../ari/ari.client.js";
-import type { TextMessageReceivedEvent } from "../ari/ari.types.js";
-import { GatewaysService } from "../gateways/gateways.service.js";
+import { CallbacksService } from "../callbacks/callbacks.service.js";
 import { findNumberWithGateway } from "../numbers/number-lookup.js";
 import {
   WebhooksService,
   type WebhookEvent,
 } from "../webhooks/webhooks.service.js";
 import { SendMessageDto } from "./dto/messages.dto.js";
-import { canAdvance, headerMap, reportStatus } from "./sms-headers.js";
+import { messageCallback } from "./message-callback.js";
+import { measureSms } from "./sms-measure.js";
 import { AppConfig } from "../../config/configuration.js";
 
-const parseParts = (raw: string | undefined): number | null =>
-  parseInt(raw ?? "", 10) || null;
-
-/**
- * The gateway keeps an outbound SMS in its outbox for 24 h (`SmsOutbox.EXPIRY_MS`)
- * and then prunes it; once it is gone no report can ever arrive. One extra hour
- * of margin keeps this sweep from racing a report the phone is still retrying.
- */
-const GATEWAY_SMS_EXPIRY_MS = 24 * 60 * 60 * 1000;
-export const QUEUED_SMS_TIMEOUT_MS = GATEWAY_SMS_EXPIRY_MS + 60 * 60 * 1000;
-export const STALE_SMS_ERROR = "no report from gateway";
-
-/** One webhook per delivery-report transition; the report's status picks the event. */
-const REPORT_EVENT: Partial<Record<MessageStatus, WebhookEvent>> = {
-  submitted: "message.submitted",
-  delivered: "message.delivered",
-  undelivered: "message.undelivered",
-  failed: "message.failed",
-};
-
 @Injectable()
-export class MessagesService implements OnApplicationBootstrap {
-  private readonly log = new Logger(MessagesService.name);
+export class MessagesService {
   private readonly sipHost: string;
 
   constructor(
     @InjectDrizzle() private readonly db: Database,
     private readonly apps: ApplicationsService,
-    private readonly gateways: GatewaysService,
     private readonly ari: AriClient,
     private readonly webhooks: WebhooksService,
+    private readonly callbacks: CallbacksService,
     config: ConfigService<AppConfig, true>,
   ) {
     this.sipHost = config.getOrThrow("gateway.sipPublicHost", { infer: true });
-  }
-
-  // ------------------------------------------------------------ housekeeping
-
-  onApplicationBootstrap() {
-    return this.sweepStaleOutbound();
-  }
-
-  /**
-   * A `queued` row means no delivery report has arrived yet. Past the gateway's
-   * own expiry nothing can report on it any more, so it would otherwise sit
-   * `queued` forever (and block anyone watching for completion).
-   *
-   * Rows are swept at boot too: an outage may have hidden the expiry.
-   */
-  @Cron("*/10 * * * *")
-  async sweepStaleOutbound(): Promise<void> {
-    const stale = await this.db
-      .update(messages)
-      .set({ status: "failed", error: STALE_SMS_ERROR, updatedAt: new Date() })
-      .where(
-        and(
-          eq(messages.direction, "outbound"),
-          eq(messages.status, "queued"),
-          lt(messages.createdAt, new Date(Date.now() - QUEUED_SMS_TIMEOUT_MS)),
-        ),
-      )
-      .returning();
-    for (const m of stale) await this.notify(m, "message.failed");
-    if (stale.length)
-      this.log.warn(`marked ${stale.length} stale queued SMS as failed`);
   }
 
   // ------------------------------------------------------------ outbound
@@ -119,26 +64,46 @@ export class MessagesService implements OnApplicationBootstrap {
     if (!num.enabled || !gateway.enabled)
       throw new BadRequestException("number or its gateway is disabled");
 
-    if (dto.applicationId) {
-      await this.apps.get(dto.applicationId);
-      if (!(await this.apps.canUseForOutbound(dto.applicationId, num)))
-        throw new ForbiddenException(
-          "application is not authorised to send from this number",
-        );
-    }
+    const app = await this.apps.getEntity(dto.applicationId);
+    if (!app.enabled) throw new BadRequestException("application is disabled");
+    if (!(await this.apps.canUseForOutbound(dto.applicationId, num)))
+      throw new ForbiddenException(
+        "application is not authorised to send from this number",
+      );
 
     const uuid = randomUUID();
-    await this.db.insert(messages).values({
-      uuid,
-      direction: "outbound",
-      fromNumber: dto.fromNumber,
-      toNumber: dto.toNumber,
-      body: dto.text,
-      status: "queued",
-      gatewayId: num.gatewayId,
-      applicationId: dto.applicationId ?? num.applicationId,
+    // ARI's sendMessage is 202 with a null body, so the gateway's 202
+    // X-SMS-Parts/X-SMS-Encoding never reach us. Measure locally with the same
+    // rules Android uses, and store it before the first webhook fires.
+    const measure = measureSms(dto.text);
+    const created = await this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(messages)
+        .values({
+          uuid,
+          direction: "outbound",
+          fromNumber: dto.fromNumber,
+          toNumber: dto.toNumber,
+          body: dto.text,
+          status: "queued",
+          parts: measure.parts,
+          encoding: measure.encoding,
+          gatewayId: num.gatewayId,
+          applicationId: dto.applicationId,
+        })
+        .returning();
+      await this.webhooks.enqueue(
+        tx,
+        app.webhookUrl,
+        "message.initiated",
+        row,
+        uuid,
+      );
+      return row;
     });
-    await this.notify(await this.get(uuid), "message.initiated");
+    this.webhooks.notify();
+    this.notifyCallback(app, created, "message.initiated");
+
     try {
       await this.ari.sendMessage({
         to: `pjsip:${gateway.sipUser}`,
@@ -151,20 +116,57 @@ export class MessagesService implements OnApplicationBootstrap {
         },
       });
     } catch (e) {
-      await this.db
-        .update(messages)
-        .set({
-          status: "failed",
-          error: (e as Error).message.slice(0, 500),
-          updatedAt: new Date(),
-        })
-        .where(eq(messages.uuid, uuid));
-      await this.notify(await this.get(uuid), "message.failed");
+      const failed = await this.db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(messages)
+          .set({
+            status: "failed",
+            error: (e as Error).message.slice(0, 500),
+            updatedAt: new Date(),
+          })
+          .where(eq(messages.uuid, uuid))
+          .returning();
+        if (row)
+          await this.webhooks.enqueue(
+            tx,
+            app.webhookUrl,
+            "message.failed",
+            row,
+            uuid,
+          );
+        return row;
+      });
+      this.webhooks.notify();
+      if (failed) this.notifyCallback(app, failed, "message.failed");
       throw new BadGatewayException(
         `could not hand message to Asterisk: ${(e as Error).message}`,
       );
     }
-    await this.notify(await this.get(uuid), "message.sent");
+
+    // A fast delivery report may already have advanced the row. Only emit
+    // message.sent while it is still queued, and lock the row so the report
+    // cannot commit ahead of this event (the outbox orders per key by commit).
+    const sent = await this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(messages)
+        .where(and(eq(messages.uuid, uuid), eq(messages.status, "queued")))
+        .for("update")
+        .limit(1);
+      if (!row) return null;
+      await this.webhooks.enqueue(
+        tx,
+        app.webhookUrl,
+        "message.sent",
+        row,
+        uuid,
+      );
+      return row;
+    });
+    if (sent) {
+      this.webhooks.notify();
+      this.notifyCallback(app, sent, "message.sent");
+    }
     return this.get(uuid);
   }
 
@@ -178,135 +180,73 @@ export class MessagesService implements OnApplicationBootstrap {
     return m;
   }
 
-  list(direction?: string, limit = 50) {
+  async list(direction?: MessageDirection, limit = 50, cursor?: string) {
     const take = clampLimit(limit);
-    const dir: MessageDirection | undefined =
-      direction === "inbound" || direction === "outbound"
-        ? direction
-        : undefined;
-    return this.db
+    const page = cursor ? decodeCursor(cursor) : undefined;
+    const rows = await this.db
       .select()
       .from(messages)
-      .where(dir ? eq(messages.direction, dir) : undefined)
-      .orderBy(desc(messages.createdAt))
-      .limit(take);
+      .where(
+        and(
+          direction ? eq(messages.direction, direction) : undefined,
+          page
+            ? sql`(${messages.createdAt}, ${messages.uuid}) < (${new Date(page.at)}, ${page.id}::uuid)`
+            : undefined,
+        ),
+      )
+      .orderBy(desc(messages.createdAt), desc(messages.uuid))
+      .limit(take + 1);
+    const hasMore = rows.length > take;
+    const data = hasMore ? rows.slice(0, take) : rows;
+    const last = data[data.length - 1];
+    return {
+      data,
+      nextCursor: hasMore ? encodeCursor(last.createdAt, last.uuid) : null,
+    };
   }
 
-  // ------------------------------------------------------------ inbound (ARI)
-
-  /**
-   * Every SIP MESSAGE from a gateway lands here. Three kinds, told apart by header:
-   *   X-GW-Event   -> device announcement after REGISTER
-   *   X-SMS-Event  -> delivery report for an SMS we sent
-   *   (neither)    -> an SMS received on a number
-   */
-  @OnEvent("ari.TextMessageReceived")
-  async onText(ev: TextMessageReceivedEvent) {
-    try {
-      const sipUser = ev.endpoint.resource;
-      const h = headerMap(ev.message.variables);
-      if (h["x-gw-event"])
-        return await this.gateways.handleAnnouncement(sipUser, h);
-      if (h["x-sms-event"]) return await this.onReport(h);
-      return await this.onInbound(sipUser, ev.message.body, h);
-    } catch (e) {
-      this.log.error(`TextMessageReceived failed: ${(e as Error).message}`);
-    }
+  /** Wake the outbox relay after the caller's transaction commits. */
+  notifyWebhooks() {
+    this.webhooks.notify();
   }
 
-  private async onReport(h: Record<string, string>) {
-    const id = h["x-sms-id"];
-    const status = reportStatus(h["x-sms-event"]);
-    if (!isUuid(id) || !status)
-      return void this.log.warn(
-        `ignoring SMS report id=${id} event=${h["x-sms-event"]}`,
-      );
-
-    const [m] = await this.db
+  /** Queue the durable JSON webhook in the caller's transaction. */
+  async enqueue(
+    tx: Transaction,
+    m: Message,
+    event: WebhookEvent,
+  ): Promise<Application | null> {
+    if (!m.applicationId) return null;
+    // Read through the caller's transaction, not the shared pool.
+    const [app] = await tx
       .select()
-      .from(messages)
-      .where(and(eq(messages.uuid, id), eq(messages.direction, "outbound")))
+      .from(applications)
+      .where(eq(applications.id, m.applicationId))
       .limit(1);
-    if (!m || !canAdvance(m.status, status)) return;
-
-    const patch: Partial<NewMessage> = { status, updatedAt: new Date() };
-    patch.parts = parseParts(h["x-sms-parts"]) ?? m.parts;
-    if (h["x-sms-reason"]) patch.error = h["x-sms-reason"];
-
-    const [updated] = await this.db
-      .update(messages)
-      .set(patch)
-      .where(eq(messages.uuid, id))
-      .returning();
-    if (!updated) return;
-    const event = REPORT_EVENT[updated.status];
-    if (event) await this.notify(updated, event);
+    await this.webhooks.enqueue(tx, app?.webhookUrl, event, m, m.uuid);
+    return app ?? null;
   }
 
-  private async onInbound(
-    sipUser: string,
-    body: string,
-    h: Record<string, string>,
-  ) {
-    const fromNumber = h["x-sms-from"];
-    const toNumber = h["x-sms-to"];
-    if (!isE164(fromNumber) || !isE164(toNumber))
-      return void this.log.warn(
-        `dropping MESSAGE without +E.164 X-SMS-From/To (from ${sipUser})`,
-      );
-
-    // The gateway retries until acknowledged, so the same X-SMS-Id can arrive
-    // twice; the insert is the dedupe point (a pre-check would race).
-    const incomingId = h["x-sms-id"];
-    const id = isUuid(incomingId) ? incomingId : randomUUID();
-
-    const [num] = await this.db
-      .select({
-        gatewayId: numbers.gatewayId,
-        applicationId: numbers.applicationId,
-        numberEnabled: numbers.enabled,
-        gatewayEnabled: gateways.enabled,
-        sipUser: gateways.sipUser,
-      })
-      .from(numbers)
-      .innerJoin(gateways, eq(numbers.gatewayId, gateways.id))
-      .where(eq(numbers.msisdn, toNumber))
-      .limit(1);
-    if (
-      !num ||
-      !num.numberEnabled ||
-      !num.gatewayEnabled ||
-      num.sipUser !== sipUser
-    ) {
-      this.log.warn(
-        `dropping MESSAGE to ${toNumber} from ${sipUser}: ` +
-          "number or gateway is unknown, disabled, or belongs to another gateway",
-      );
-      return;
-    }
-
-    const [m] = await this.db
-      .insert(messages)
-      .values({
-        uuid: id,
-        direction: "inbound",
-        fromNumber,
-        toNumber,
-        body,
-        status: "received",
-        parts: parseParts(h["x-sms-parts"]),
-        gatewayId: num.gatewayId,
-        applicationId: num.applicationId,
-      })
-      .onConflictDoNothing({ target: messages.uuid })
-      .returning();
-    if (!m) return;
-    await this.notify(m, "message.received");
-  }
-
-  private async notify(m: Message, event: WebhookEvent) {
-    if (!m.applicationId) return;
-    const app = await this.apps.get(m.applicationId).catch(() => null);
-    this.webhooks.emit(app?.webhookUrl, event, m);
+  /** Form/query callbacks stay fire-and-forget; only the JSON webhook is durable. */
+  notifyCallback(app: Application | null, m: Message, event: WebhookEvent) {
+    if (!app?.messageUrl) return;
+    this.callbacks.notify(
+      app,
+      { url: app.messageUrl, method: app.messageMethod },
+      messageCallback(
+        {
+          messageUuid: m.uuid,
+          fromNumber: m.fromNumber,
+          toNumber: m.toNumber,
+          direction: m.direction,
+          status: m.status,
+          body: m.body,
+          parts: m.parts,
+          error: m.error,
+        },
+        event,
+      ),
+      event,
+    );
   }
 }

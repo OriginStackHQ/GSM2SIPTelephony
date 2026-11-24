@@ -1,5 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { sql } from "drizzle-orm";
+import { SIP_REALM } from "../../common/utils/sip-digest.js";
 import {
   InjectDrizzle,
   type Database,
@@ -27,14 +28,24 @@ export class PjsipProvisioningService {
     private readonly events: AriEventsService,
   ) {}
 
-  async upsert(g: Gateway): Promise<void> {
+  async upsert(
+    g: Gateway,
+    options: { reload?: boolean; subscribe?: boolean } = {},
+  ): Promise<void> {
     const id = g.sipUser;
+    // Asterisk 22 uses `password_digest` (HA1); the gateway row stores only
+    // the digest.
+    const realm = SIP_REALM;
 
     await this.db.transaction(async (tx) => {
       await tx.execute(sql`
-        INSERT INTO ps_auths (id, auth_type, username, password)
-        VALUES (${`${id}-auth`}, 'userpass', ${g.sipUser}, ${g.sipPassword})
-        ON CONFLICT (id) DO UPDATE SET username=EXCLUDED.username, password=EXCLUDED.password
+        INSERT INTO ps_auths (id, auth_type, username, realm, password_digest)
+        VALUES (${`${id}-auth`}, 'userpass', ${g.sipUser}, ${realm}, ${g.sipPasswordDigest})
+        ON CONFLICT (id) DO UPDATE SET
+          username=EXCLUDED.username,
+          realm=EXCLUDED.realm,
+          password_digest=EXCLUDED.password_digest,
+          password=NULL
       `);
       await tx.execute(sql`
         INSERT INTO ps_aors (id, max_contacts, maximum_expiration, remove_existing, qualify_frequency)
@@ -74,7 +85,7 @@ export class PjsipProvisioningService {
       );
     });
 
-    await this.afterChange(id);
+    await this.afterChange(id, options);
   }
 
   async remove(sipUser: string): Promise<void> {
@@ -102,10 +113,13 @@ export class PjsipProvisioningService {
     }
   }
 
-  private async afterChange(sipUser: string) {
+  private async afterChange(
+    sipUser: string,
+    options: { reload?: boolean; subscribe?: boolean } = {},
+  ) {
     // PLAN: "insert rows + pjsip reload". Realtime rows are read on demand;
     // reload so Asterisk picks up the changed endpoint, including identify_by.
-    await this.ari.reloadModule("res_pjsip.so");
-    await this.subscribe(sipUser);
+    if (options.reload !== false) await this.ari.reloadModule("res_pjsip.so");
+    if (options.subscribe !== false) await this.subscribe(sipUser);
   }
 }

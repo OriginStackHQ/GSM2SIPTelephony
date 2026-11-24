@@ -11,7 +11,7 @@ import {
   Post,
   Query,
 } from "@nestjs/common";
-import { ApiSecurity } from "@nestjs/swagger";
+import { ApiSecurity, ApiTags } from "@nestjs/swagger";
 import {
   AddRouteDto,
   CreateApplicationDto,
@@ -19,6 +19,7 @@ import {
 } from "./dto/applications.dto.js";
 import { ApplicationsService } from "./applications.service.js";
 
+@ApiTags("applications")
 @ApiSecurity("api-key")
 @Controller("v1/applications")
 export class ApplicationsController {

@@ -1,13 +1,14 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Cron } from "@nestjs/schedule";
-import { lt } from "drizzle-orm";
+import { and, inArray, lt } from "drizzle-orm";
 import {
   InjectDrizzle,
   type Database,
 } from "../../database/database.module.js";
 import { calls, messages } from "@gsm2sip-telephony/database";
 import { AppConfig } from "../../config/configuration.js";
+import { TERMINAL } from "../calls/call-status.js";
 
 /** CDR retention (PLAN M8). Days <= 0 keeps records forever. */
 @Injectable()
@@ -19,7 +20,7 @@ export class RetentionService {
     private readonly config: ConfigService<AppConfig, true>,
   ) {}
 
-  @Cron("15 3 * * *")
+  @Cron("15 3 * * *", { waitForCompletion: true })
   async purge() {
     const cutoff = (days: number) => new Date(Date.now() - days * 86_400_000);
     const cd = this.config.getOrThrow("retention.callDays", { infer: true });
@@ -27,7 +28,11 @@ export class RetentionService {
     if (cd > 0) {
       const purged = await this.db
         .delete(calls)
-        .where(lt(calls.startedAt, cutoff(cd)))
+        // Only terminal rows: a live call older than the window (clock skew,
+        // a very long call) must not disappear from under its session.
+        .where(
+          and(lt(calls.startedAt, cutoff(cd)), inArray(calls.status, TERMINAL)),
+        )
         .returning({ uuid: calls.uuid });
       this.log.log(`purged ${purged.length} call record(s) older than ${cd} d`);
     }

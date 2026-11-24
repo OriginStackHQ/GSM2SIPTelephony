@@ -8,8 +8,12 @@
 import { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { createPool, runMigrations } from "@gsm2sip-telephony/database";
-import { ZodValidationPipe } from "nestjs-zod";
+import { createHash, createHmac } from "crypto";
+import { createServer, type IncomingHttpHeaders, type Server } from "http";
+import { AddressInfo } from "net";
 import { Pool } from "pg";
+import { v3Payload } from "@gsm2sip-telephony/callback-signature";
+import { OutboxRetentionService } from "../src/modules/retention/outbox-retention.service.js";
 import { FakeAri } from "./support/fake-ari.js";
 import { waitFor } from "./support/wait-for.js";
 
@@ -20,6 +24,14 @@ d("control plane flow", () => {
   let app: INestApplication;
   let pool: Pool;
   let base: string;
+  let answerServer: Server;
+  let answerBase: string;
+  let answerBodies: string[] = [];
+  const messageBodies: {
+    headers: IncomingHttpHeaders;
+    body: string;
+  }[] = [];
+  let appASecret = "";
 
   const q = async (text: string, params: unknown[] = []) =>
     (await pool.query(text, params)).rows as any[];
@@ -40,7 +52,11 @@ d("control plane flow", () => {
       body: body ? JSON.stringify(body) : undefined,
     });
     const text = await r.text();
-    return { status: r.status, body: text ? JSON.parse(text) : undefined };
+    return {
+      status: r.status,
+      body: text ? JSON.parse(text) : undefined,
+      headers: r.headers,
+    };
   };
 
   const NUMBER = "+919876543210";
@@ -52,6 +68,25 @@ d("control plane flow", () => {
 
   beforeAll(async () => {
     await ari.start();
+    answerServer = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        if (req.url === "/message") {
+          messageBodies.push({ headers: req.headers, body: raw });
+          res.writeHead(200, { "Content-Type": "text/plain" });
+          res.end("ok");
+          return;
+        }
+        answerBodies.push(raw);
+        res.writeHead(200, { "Content-Type": "application/xml" });
+        res.end(
+          `<Response><Stream bidirectional="true">wss://127.0.0.1:9/media</Stream></Response>`,
+        );
+      });
+    });
+    await new Promise<void>((r) => answerServer.listen(0, "127.0.0.1", r));
+    answerBase = `http://127.0.0.1:${(answerServer.address() as AddressInfo).port}`;
     Object.assign(process.env, {
       API_KEY,
       WEBHOOK_SECRET: "test-webhook-secret",
@@ -61,6 +96,11 @@ d("control plane flow", () => {
       ARI_PASSWORD: "p",
       ARI_APP: "gsm2sip",
       SIP_PUBLIC_HOST: "192.168.1.100",
+      ALLOW_INSECURE_WS: "true",
+      WS_ALLOWED_HOSTS: "127.0.0.1",
+      WS_CREDENTIAL_KEY: "test-credential-key-0123456789abcdef",
+      MEDIA_EDGE_TOKEN: "test-edge-token-0123456789",
+      ANSWER_URL_TIMEOUT_MS: "1000",
     });
     // The API does not migrate on boot; apply migrations before it starts.
     const setupPool = createPool({
@@ -77,7 +117,6 @@ d("control plane flow", () => {
       imports: [AppModule],
     }).compile();
     app = mod.createNestApplication();
-    app.useGlobalPipes(new ZodValidationPipe());
     await app.init();
     await app.listen(0);
     base = (await app.getUrl()).replace("[::1]", "127.0.0.1");
@@ -85,7 +124,7 @@ d("control plane flow", () => {
       connectionString: process.env.E2E_DATABASE_URL,
     });
     await q(
-      "TRUNCATE calls, messages, routes, numbers, applications, gateways, ps_endpoint_id_ips, ps_endpoints, ps_aors, ps_auths, ps_contacts CASCADE",
+      "TRUNCATE media_grants, calls, messages, routes, numbers, applications, gateways, ps_endpoint_id_ips, ps_endpoints, ps_aors, ps_auths, ps_contacts, nest_outbox.messages, nest_outbox.dead_letters, nest_outbox.inbox CASCADE",
     );
     await waitFor(() => ari.connected, "ARI websocket");
   }, 90_000);
@@ -93,6 +132,7 @@ d("control plane flow", () => {
   afterAll(async () => {
     await app?.close();
     await ari.stop();
+    await new Promise((r) => answerServer?.close(r));
     await pool?.end();
   });
 
@@ -102,6 +142,30 @@ d("control plane flow", () => {
   it("rejects requests without the API key, allows /health", async () => {
     expect((await api("GET", "/v1/gateways", undefined, "")).status).toBe(401);
     expect((await api("GET", "/health", undefined, "")).status).toBe(200);
+  });
+
+  it("assigns X-Request-Id, echoes a valid one, and replaces an unsafe one", async () => {
+    const uuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+    const generated = await api("GET", "/health", undefined, "");
+    expect(generated.headers.get("x-request-id")).toMatch(uuid);
+
+    // Middleware runs before the API-key guard, so a 401 is traceable too.
+    const unauthorized = await api("GET", "/v1/gateways", undefined, "");
+    expect(unauthorized.status).toBe(401);
+    expect(unauthorized.headers.get("x-request-id")).toMatch(uuid);
+
+    const echoed = await fetch(base + "/v1/gateways", {
+      headers: { "X-API-Key": API_KEY, "X-Request-Id": "req-e2e-123" },
+    });
+    expect(echoed.status).toBe(200);
+    expect(echoed.headers.get("x-request-id")).toBe("req-e2e-123");
+
+    const replaced = await fetch(base + "/v1/gateways", {
+      headers: { "X-API-Key": API_KEY, "X-Request-Id": "bad id" },
+    });
+    expect(replaced.headers.get("x-request-id")).toMatch(uuid);
   });
 
   // ---------------------------------------------------------------- M5 gateways
@@ -116,9 +180,17 @@ d("control plane flow", () => {
     gatewayId = r.body.id;
     expect(
       (
-        await q(`SELECT username,password FROM ps_auths WHERE id='1001-auth'`)
+        await q(
+          `SELECT username,password,password_digest FROM ps_auths WHERE id='1001-auth'`,
+        )
       )[0],
-    ).toEqual({ username: "1001", password: "Gate1001PassWord" });
+    ).toEqual({
+      username: "1001",
+      password: null,
+      password_digest: createHash("md5")
+        .update("1001:asterisk:Gate1001PassWord")
+        .digest("hex"),
+    });
     expect(
       (
         await q(
@@ -185,9 +257,13 @@ d("control plane flow", () => {
       ).status,
     ).toBe(200);
     expect(
-      (await q(`SELECT password FROM ps_auths WHERE id='1001-auth'`))[0]
-        .password,
-    ).toBe("Gate1001NewPassWord");
+      (await q(`SELECT password_digest FROM ps_auths WHERE id='1001-auth'`))[0]
+        .password_digest,
+    ).toBe(
+      createHash("md5")
+        .update("1001:asterisk:Gate1001NewPassWord")
+        .digest("hex"),
+    );
     expect(
       (
         await q(
@@ -230,24 +306,38 @@ d("control plane flow", () => {
     const a = await api("POST", "/v1/applications", {
       name: "ivr",
       targetType: "websocket",
-      targetUri: "pipecat",
+      answerUrl: `${answerBase}/answer`,
+      callbackSecret: "ws-callback-secret-0123456789abcdef",
+      messageUrl: `${answerBase}/message`,
+      messageMethod: "POST",
       webhookUrl: "https://127.0.0.1:9/hook",
       extraHeaders: "customerId=12345,language=es",
     });
     const b = await api("POST", "/v1/applications", {
       name: "support",
       targetType: "sip",
-      targetUri: "PJSIP/2000",
+      answerUrl: "PJSIP/2000",
+      callbackSecret: "sip-callback-secret-0123456789abcdef",
     });
     expect([a.status, b.status]).toEqual([201, 201]);
     appA = a.body.id;
+    appASecret = a.body.callbackSecret;
     appB = b.body.id;
     expect(
       (
         await api("POST", "/v1/applications", {
           name: "bad",
           targetType: "sip",
-          targetUri: "sip:x@y",
+          answerUrl: "sip:x@y",
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await api("POST", "/v1/applications", {
+          name: "no-secret",
+          targetType: "sip",
+          answerUrl: "PJSIP/2001",
         })
       ).status,
     ).toBe(400);
@@ -296,7 +386,7 @@ d("control plane flow", () => {
       "app leg originate",
     );
     expect(orig.query.endpoint).toMatch(
-      /^WebSocket\/pipecat\/c\(slin16\)v\(callId=.+,toNumber=%2B919876543210,fromNumber=%2B14155550100,gateway=PJSIP%2F1001,direction=inbound,extraHeaders=customerId%3D12345%2Clanguage%3Des\)$/,
+      /^WebSocket\/edge\/c\(ulaw\)v\(grant=[0-9a-f-]{36},callId=[^,]+,toNumber=%2B919876543210,fromNumber=%2B14155550100,gateway=PJSIP%2F1001,direction=inbound,extraHeaders=customerId%3D12345%2Clanguage%3Des\)f\(json\)$/,
     );
     expect(orig.query.appArgs).toMatch(/^app-leg,/);
     expect(ari.find("POST", /channels\/gsm-in-1\/ring/)).toHaveLength(1);
@@ -356,6 +446,65 @@ d("control plane flow", () => {
     expect(ari.find("DELETE", /^\/bridges\//).length).toBeGreaterThan(0);
   });
 
+  it("M7: webhooks are written to the outbox in the call's transaction", async () => {
+    const rows = await waitFor(
+      async () => {
+        const pending = await q(
+          `SELECT payload FROM nest_outbox.messages
+            WHERE topic = 'webhook' AND payload->>'event' = 'call.initiated'
+              AND payload->'data'->>'uuid' = $1`,
+          [inboundUuid],
+        );
+        if (pending.length) return pending;
+        const dead = await q(
+          `SELECT payload FROM nest_outbox.dead_letters
+            WHERE topic = 'webhook' AND payload->>'event' = 'call.initiated'
+              AND payload->'data'->>'uuid' = $1`,
+          [inboundUuid],
+        );
+        return dead.length ? dead : null;
+      },
+      "call.initiated outbox row",
+      15_000,
+    );
+    expect(rows[0].payload).toMatchObject({
+      url: "https://127.0.0.1:9/hook",
+      event: "call.initiated",
+      data: { uuid: inboundUuid },
+    });
+    expect(rows[0].payload.at).toBeTruthy();
+  });
+
+  it("M7: outbox retention prunes old inbox records and dead letters", async () => {
+    const old = Date.now() - 40 * 86_400_000;
+    await q(
+      `INSERT INTO nest_outbox.inbox (consumer, message_id, processed_at)
+       VALUES ('retention-test', 'old', $1)`,
+      [old],
+    );
+    await q(
+      `INSERT INTO nest_outbox.dead_letters
+         (id, seq, topic, payload, headers, key, created_at, attempts,
+          last_error, history, reason, failed_at)
+       VALUES ('retention-test', 1, 'webhook', '{}'::jsonb, '{}'::jsonb, NULL,
+               $1, 1, 'x', '[]'::jsonb, 'exhausted', $1)`,
+      [old],
+    );
+
+    await app.get(OutboxRetentionService).purge();
+
+    expect(
+      await q(
+        `SELECT 1 FROM nest_outbox.inbox WHERE consumer = 'retention-test'`,
+      ),
+    ).toHaveLength(0);
+    expect(
+      await q(
+        `SELECT 1 FROM nest_outbox.dead_letters WHERE id = 'retention-test'`,
+      ),
+    ).toHaveLength(0);
+  });
+
   it("unrouted number is hung up with cause 21 and recorded", async () => {
     ari.calls.length = 0;
     ari.emit({
@@ -370,6 +519,39 @@ d("control plane flow", () => {
     expect(del.query.reason_code).toBe("21");
     const calls = (await api("GET", "/v1/calls?status=failed")).body;
     expect(calls.some((c: any) => c.hangupSource === "unrouted")).toBe(true);
+  });
+
+  it("inbound: a call arriving through another gateway is unrouted (no cross-gateway spoofing)", async () => {
+    const other = await api("POST", "/v1/gateways", {
+      name: "gsm-2",
+      sipUser: "1002",
+      sipPassword: "Gate1002PassWord",
+    });
+    expect(other.status).toBe(201);
+    ari.calls.length = 0;
+    ari.emit({
+      type: "StasisStart",
+      args: ["inbound", NUMBER, CALLER, "PJSIP/1002"],
+      channel: { id: "gsm-in-spoof", name: "x", state: "Ring" },
+    });
+    const del = await waitFor(
+      () => ari.find("DELETE", /channels\/gsm-in-spoof/)[0],
+      "hangup",
+    );
+    expect(del.query.reason_code).toBe("21");
+    expect(ari.find("POST", /^\/channels$/)).toHaveLength(0);
+    const rows = (await api("GET", "/v1/calls?status=failed&limit=5")).body;
+    expect(
+      rows.some(
+        (c: any) =>
+          c.toNumber === NUMBER &&
+          c.hangupSource === "unrouted" &&
+          c.gatewayId === other.body.id,
+      ),
+    ).toBe(true);
+    expect((await api("DELETE", `/v1/gateways/${other.body.id}`)).status).toBe(
+      204,
+    );
   });
 
   // ---------------------------------------------------------------- M6 rebinding
@@ -432,6 +614,14 @@ d("control plane flow", () => {
       "caller hangup",
     );
     expect(del.query.reason_code).toBe("38");
+    // finalize hangs up before it closes the row; wait for the terminal status
+    // so the next test can reuse the number.
+    await waitFor(async () => {
+      const rows = (await api("GET", "/v1/calls?status=failed&limit=10")).body;
+      return rows.some(
+        (c: any) => c.toNumber === NUMBER && c.hangupSource === "app",
+      );
+    }, "refused leg finalized");
     (ari as any).handle = orig;
   });
 
@@ -475,7 +665,7 @@ d("control plane flow", () => {
       () => ari.find("POST", /^\/channels$/)[1],
       "app leg originate",
     );
-    expect(leg.query.endpoint).toContain("WebSocket/pipecat/");
+    expect(leg.query.endpoint).toContain("WebSocket/edge/c(ulaw)");
     expect(leg.query.endpoint).toContain("extraHeaders=campaign%3Dspring"); // per-call override wins
     expect(leg.query.channelId).toBe(`app-${outUuid}`);
     ari.emit({
@@ -500,7 +690,6 @@ d("control plane flow", () => {
     expect(
       (
         await api("POST", `/v1/calls/${outUuid}`, {
-          action: "transfer",
           applicationId: appB,
         })
       ).status,
@@ -534,14 +723,14 @@ d("control plane flow", () => {
 
   it("hangup via API completes the call and tears both legs down", async () => {
     ari.calls.length = 0;
-    const r = await api("POST", `/v1/calls/${outUuid}`, { action: "hangup" });
-    expect(r.body.status).toBe("completed");
+    expect((await api("DELETE", `/v1/calls/${outUuid}`)).status).toBe(204);
+    expect((await api("GET", `/v1/calls/${outUuid}`)).body.status).toBe(
+      "completed",
+    );
     expect(ari.find("DELETE", /^\/channels\//).length).toBeGreaterThanOrEqual(
       2,
     );
-    expect(
-      (await api("POST", `/v1/calls/${outUuid}`, { action: "hangup" })).status,
-    ).toBe(409);
+    expect((await api("DELETE", `/v1/calls/${outUuid}`)).status).toBe(409);
   });
 
   it("outbound busy is recorded as busy", async () => {
@@ -612,6 +801,7 @@ d("control plane flow", () => {
           { key: "X-SMS-From", value: CALLER },
           { key: "X-SMS-To", value: NUMBER },
           { key: "X-SMS-Parts", value: "1" },
+          { key: "X-SMS-Received", value: "2026-11-24T15:55:06Z" },
         ],
       },
     };
@@ -631,6 +821,7 @@ d("control plane flow", () => {
       status: "received",
       parts: 1,
       body: "hello \u0928\u092e\u0938\u094d\u0924\u0947",
+      createdAt: "2026-11-24T15:55:06.000Z",
     });
     await new Promise((r) => setTimeout(r, 150));
     expect(
@@ -646,9 +837,12 @@ d("control plane flow", () => {
       fromNumber: NUMBER,
       toNumber: CALLER,
       text: "hi there",
+      applicationId: appA,
     });
     expect(r.status).toBe(202);
     smsId = r.body.uuid;
+    // Measured at send time, before any delivery report arrives.
+    expect(r.body).toMatchObject({ parts: 1, encoding: "GSM7" });
     const s = ari.find("PUT", /sendMessage/)[0];
     expect(s.query).toMatchObject({
       to: "pjsip:1001",
@@ -682,11 +876,122 @@ d("control plane flow", () => {
       (await api("GET", `/v1/messages/${smsId}`)).body.status;
     report("submitted", [{ key: "X-SMS-Parts", value: "1" }]);
     await waitFor(async () => (await status()) === "submitted", "submitted");
-    report("delivered");
+    report("delivered", [
+      { key: "X-SMS-Parts", value: "1" },
+      { key: "X-SMS-Status", value: "0" },
+      { key: "X-SMS-Smsc", value: "+919999999999" },
+      { key: "X-SMS-Encoding", value: "GSM7" },
+      { key: "X-SMS-At", value: "2026-11-24T15:56:00Z" },
+    ]);
     await waitFor(async () => (await status()) === "delivered", "delivered");
+    expect((await api("GET", `/v1/messages/${smsId}`)).body).toMatchObject({
+      status: "delivered",
+      parts: 1,
+      encoding: "GSM7",
+      smsc: "+919999999999",
+      smscStatus: "0",
+      reportedAt: "2026-11-24T15:56:00.000Z",
+    });
     report("submitted"); // late / retried report must not regress
     await new Promise((r) => setTimeout(r, 150));
     expect(await status()).toBe("delivered");
+  });
+
+  it("M4: SMS callbacks go to messageUrl for inbound and outbound status with V3 signatures", async () => {
+    const find = (uuid: string, event: string) =>
+      messageBodies.find((m) => {
+        const p = new URLSearchParams(m.body);
+        return p.get("MessageUUID") === uuid && p.get("Event") === event;
+      });
+    const inboundId = "33333333-4444-4555-8666-777777777777";
+    ari.emit({
+      type: "TextMessageReceived",
+      endpoint: { technology: "PJSIP", resource: "1001" },
+      message: {
+        from: `sip:${CALLER}@x`,
+        to: "sip:1001@x",
+        body: "callback text",
+        variables: [
+          { key: "X-SMS-Id", value: inboundId },
+          { key: "X-SMS-From", value: CALLER },
+          { key: "X-SMS-To", value: NUMBER },
+        ],
+      },
+    });
+    const received = await waitFor(
+      () => find(inboundId, "message.received"),
+      "inbound message callback",
+    );
+    expect(
+      Object.fromEntries(new URLSearchParams(received.body)),
+    ).toMatchObject({
+      From: CALLER,
+      To: NUMBER,
+      Text: "callback text",
+      Type: "sms",
+      Direction: "inbound",
+      Status: "received",
+    });
+
+    const sent = await api("POST", "/v1/messages", {
+      fromNumber: NUMBER,
+      toNumber: CALLER,
+      text: "status text",
+      applicationId: appA,
+    });
+    expect(sent.status).toBe(202);
+    const outboundId = sent.body.uuid;
+    const initiated = await waitFor(
+      () => find(outboundId, "message.initiated"),
+      "outbound queued callback",
+    );
+    expect(
+      Object.fromEntries(new URLSearchParams(initiated.body)),
+    ).toMatchObject({ Status: "queued", Units: "1", Direction: "outbound" });
+    await waitFor(
+      () => find(outboundId, "message.sent"),
+      "outbound sent callback",
+    );
+
+    ari.emit({
+      type: "TextMessageReceived",
+      endpoint: { technology: "PJSIP", resource: "1001" },
+      message: {
+        from: `sip:${NUMBER}@x`,
+        to: "sip:1001@x",
+        body: "{}",
+        variables: [
+          { key: "X-SMS-Id", value: outboundId },
+          { key: "X-SMS-Event", value: "delivered" },
+          { key: "X-SMS-From", value: NUMBER },
+          { key: "X-SMS-To", value: CALLER },
+        ],
+      },
+    });
+    const delivered = await waitFor(
+      () => find(outboundId, "message.delivered"),
+      "outbound delivered callback",
+    );
+    expect(
+      Object.fromEntries(new URLSearchParams(delivered.body)),
+    ).toMatchObject({ Status: "delivered", Direction: "outbound" });
+
+    const verify = (m: { headers: IncomingHttpHeaders; body: string }) => {
+      const nonce = m.headers["x-gsm2sip-signature-v3-nonce"] as string;
+      const expected = createHmac("sha256", appASecret)
+        .update(
+          v3Payload({
+            method: "POST",
+            url: `${answerBase}/message`,
+            params: Object.fromEntries(new URLSearchParams(m.body)),
+            secret: appASecret,
+            nonce,
+          }),
+        )
+        .digest("base64");
+      expect(m.headers["x-gsm2sip-signature-v3"]).toBe(expected);
+    };
+    for (const m of [received, initiated, delivered]) verify(m);
   });
 
   it("a queued SMS past the gateway's retention is failed instead of staying queued forever", async () => {
@@ -718,9 +1023,19 @@ d("control plane flow", () => {
           fromNumber: "+10000000001",
           toNumber: CALLER,
           text: "x",
+          applicationId: appA,
         })
       ).status,
     ).toBe(400);
+    expect(
+      (
+        await api("POST", "/v1/messages", {
+          fromNumber: NUMBER,
+          toNumber: CALLER,
+          text: "x",
+        })
+      ).status,
+    ).toBe(400); // applicationId is required
     expect(
       (
         await api("POST", "/v1/messages", {
@@ -763,6 +1078,38 @@ d("control plane flow", () => {
     expect(g.lastAnnouncedAt).toBeTruthy();
   });
 
+  it("paginates calls and messages with an opaque cursor", async () => {
+    const firstCall = await api("GET", "/v1/calls?limit=1");
+    expect(firstCall.status).toBe(200);
+    expect(firstCall.body).toHaveLength(1);
+    const callCursor = firstCall.headers.get("x-next-cursor");
+    expect(callCursor).toBeTruthy();
+    const secondCall = await api(
+      "GET",
+      `/v1/calls?limit=1&cursor=${encodeURIComponent(callCursor!)}`,
+    );
+    expect(secondCall.status).toBe(200);
+    expect(secondCall.body).toHaveLength(1);
+    expect(secondCall.body[0].uuid).not.toBe(firstCall.body[0].uuid);
+
+    const firstMessage = await api("GET", "/v1/messages?limit=1");
+    expect(firstMessage.status).toBe(200);
+    expect(firstMessage.body).toHaveLength(1);
+    const messageCursor = firstMessage.headers.get("x-next-cursor");
+    expect(messageCursor).toBeTruthy();
+    const secondMessage = await api(
+      "GET",
+      `/v1/messages?limit=1&cursor=${encodeURIComponent(messageCursor!)}`,
+    );
+    expect(secondMessage.status).toBe(200);
+    expect(secondMessage.body).toHaveLength(1);
+    expect(secondMessage.body[0].uuid).not.toBe(firstMessage.body[0].uuid);
+
+    expect((await api("GET", "/v1/calls?cursor=not-a-cursor")).status).toBe(
+      400,
+    );
+  });
+
   // ---------------------------------------------------------------- restart safety
   it("disabling a gateway removes its realtime rows", async () => {
     expect(
@@ -781,5 +1128,54 @@ d("control plane flow", () => {
       (await q(`SELECT count(*)::int c FROM ps_endpoints WHERE id='1001'`))[0]
         .c,
     ).toBe(1);
+  });
+
+  it("retention never deletes a live call, even if it is older than the window", async () => {
+    const liveId = "44444444-4444-4444-8444-444444444444";
+    const doneId = "55555555-5555-4555-8555-555555555555";
+    await q(
+      `INSERT INTO calls (uuid, direction, from_number, to_number, status, started_at, ended_at)
+       VALUES ($1, 'outbound', $2, $3, 'in-progress', now() - interval '100 days', NULL),
+              ($4, 'outbound', $2, $3, 'completed', now() - interval '100 days', now() - interval '100 days')`,
+      [liveId, NUMBER, CALLER, doneId],
+    );
+    const { RetentionService } =
+      await import("../src/modules/retention/retention.service.js");
+    await app.get(RetentionService).purge();
+    const rows = await q(
+      `SELECT uuid FROM calls WHERE uuid IN ($1, $2) ORDER BY uuid`,
+      [liveId, doneId],
+    );
+    expect(rows.map((r) => r.uuid)).toEqual([liveId]);
+  });
+
+  it("drains live calls on shutdown instead of leaving them for the next boot", async () => {
+    const created = await api("POST", "/v1/calls", {
+      fromNumber: NUMBER,
+      toNumber: CALLER,
+      applicationId: appA,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.status).toBe("ringing");
+    const uuid = created.body.uuid;
+
+    const { CallLifecycleService } =
+      await import("../src/modules/calls/call-lifecycle.service.js");
+    await app.get(CallLifecycleService).beforeApplicationShutdown("SIGTERM");
+
+    expect((await api("GET", `/v1/calls/${uuid}`)).body).toMatchObject({
+      status: "cancelled",
+      hangupSource: "api",
+    });
+    // The drain flag also refuses a call that arrives during shutdown.
+    expect(
+      (
+        await api("POST", "/v1/calls", {
+          fromNumber: NUMBER,
+          toNumber: CALLER,
+          applicationId: appA,
+        })
+      ).status,
+    ).toBe(503);
   });
 });
