@@ -9,6 +9,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # Loopback only, so a local `pnpm dev` can use DATABASE_URL=...@localhost.
+    ports:
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -40,16 +43,27 @@ services:
         condition: service_healthy
       db-migrate:
         condition: service_completed_successfully
+    # Explicit allowlist: Asterisk must not receive API_KEY, WEBHOOK_SECRET or
+    # WS_CREDENTIAL_KEY from .env.
     environment:
       POSTGRES_HOST: postgres
-      BOT_WS_TLS_ENABLED: ${BOT_WS_TLS_ENABLED:-no}
-    env_file: .env
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      ASTERISK_EXTERNAL_ADDRESS: ${ASTERISK_EXTERNAL_ADDRESS}
+      ARI_USER: ${ARI_USER}
+      ARI_PASSWORD: ${ARI_PASSWORD}
+      MEDIA_EDGE_URI: ${MEDIA_EDGE_URI:-ws://ws-edge:8080/media}
+      MEDIA_EDGE_USER: ${MEDIA_EDGE_USER:-asterisk}
+      MEDIA_EDGE_PASSWORD: ${MEDIA_EDGE_PASSWORD}
+      MEDIA_EDGE_TLS_ENABLED: ${MEDIA_EDGE_TLS_ENABLED:-no}
+      MEDIA_EDGE_VERIFY_CERT: ${MEDIA_EDGE_VERIFY_CERT:-yes}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "5060:5060/udp"
       - "5060:5060/tcp"
-      - "8088:8088" # ARI / HTTP (keep off untrusted networks)
+      - "127.0.0.1:8088:8088" # ARI / HTTP: loopback only
       - "10000-10100:10000-10100/udp"
     healthcheck:
       test: ["CMD-SHELL", "asterisk -rx 'core show uptime' >/dev/null 2>&1"]
@@ -70,6 +84,7 @@ services:
         condition: service_healthy
     environment:
       PORT: 3080
+      LOG_JSON: ${LOG_JSON:-true}
       API_KEY: ${API_KEY}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET}
       # Keep the password URL-safe (encode @ : / # %); it is interpolated into this URL.
@@ -81,8 +96,50 @@ services:
       SIP_PUBLIC_HOST: ${SIP_PUBLIC_HOST:-127.0.0.1}
       CALL_RETENTION_DAYS: ${CALL_RETENTION_DAYS:-90}
       MESSAGE_RETENTION_DAYS: ${MESSAGE_RETENTION_DAYS:-90}
+      OUTBOX_INBOX_RETENTION_DAYS: ${OUTBOX_INBOX_RETENTION_DAYS:-30}
+      OUTBOX_DEAD_LETTER_RETENTION_DAYS: ${OUTBOX_DEAD_LETTER_RETENTION_DAYS:-14}
+      WS_CREDENTIAL_KEY: ${WS_CREDENTIAL_KEY}
+      WS_ALLOWED_HOSTS: ${WS_ALLOWED_HOSTS:-}
+      ALLOW_INSECURE_WS: ${ALLOW_INSECURE_WS:-false}
+      ANSWER_URL_TIMEOUT_MS: ${ANSWER_URL_TIMEOUT_MS:-5000}
+      MEDIA_EDGE_TOKEN: ${MEDIA_EDGE_TOKEN}
+      MEDIA_EDGE_HEALTH_URL: http://ws-edge:8080/health
     ports:
       - "3080:3080"
+    healthcheck:
+      test:
+        ["CMD-SHELL", "wget -qO- http://127.0.0.1:3080/health >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  ws-edge:
+    build:
+      context: .
+      dockerfile: apps/ws-edge/Dockerfile
+    depends_on:
+      api:
+        condition: service_started
+    environment:
+      PORT: 8080
+      API_INTERNAL_URL: http://api:3080
+      MEDIA_EDGE_TOKEN: ${MEDIA_EDGE_TOKEN}
+      MEDIA_EDGE_USER: ${MEDIA_EDGE_USER}
+      MEDIA_EDGE_PASSWORD: ${MEDIA_EDGE_PASSWORD}
+      WS_ALLOWED_HOSTS: ${WS_ALLOWED_HOSTS:-}
+      ALLOW_INSECURE_WS: ${ALLOW_INSECURE_WS:-false}
+      MAX_MESSAGE_BYTES: 65500
+      CONNECT_TIMEOUT_MS: 3000
+    expose:
+      - "8080"
+    healthcheck:
+      test:
+        ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
 volumes:
   pgdata:

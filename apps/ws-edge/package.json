@@ -1,0 +1,26 @@
+{
+  "name": "@gsm2sip-telephony/ws-edge",
+  "version": "0.1.0",
+  "description": "Media edge: Asterisk chan_websocket <-> application WebSocket",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "dev": "tsc -p tsconfig.json --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@gsm2sip-telephony/callback-signature": "workspace:*",
+    "@gsm2sip-telephony/telephony-common": "workspace:*",
+    "ws": "^8.22.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
+    "typescript": "^6.0.2",
+    "vitest": "^4.1.2"
+  },
+  "private": true
+}

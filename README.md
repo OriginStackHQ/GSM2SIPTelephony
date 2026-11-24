@@ -47,8 +47,9 @@ from the `POSTGRES_*` values used by the postgres image; for local Node
 (`pnpm dev`, `db:*`) set `DATABASE_URL` in `.env` yourself. Keep
 `POSTGRES_PASSWORD` URL-safe or URL-encode it: it is interpolated into
 `DATABASE_URL`, so raw `@ : / # %` break the DSN. `API_KEY` and
-`WEBHOOK_SECRET` must be at least 16 characters or the API refuses to boot; in
-production `ARI_PASSWORD` is required too.
+`WEBHOOK_SECRET` must be at least 16 characters, and `WS_CREDENTIAL_KEY` at
+least 32, or the API refuses to boot; in production `ARI_PASSWORD` is required
+too.
 
 Live call state lives in memory, so on boot the API marks calls left
 `queued`/`ringing`/`in-progress` as `failed`. This assumes a single API
@@ -63,16 +64,24 @@ use `node:22-alpine`). Tests run with **Vitest**.
 Swagger UI is at **http://localhost:3080/docs** (schema: `/docs-json`). Click **Authorize** and enter
 your `API_KEY` once — every `/v1/*` operation then sends `X-API-Key` from "Try it out". `GET /` and `/health` stay public:
 the root returns a small JSON landing payload (`{name,status,docs,health,api}`) and `/health` returns 503 unless
-Postgres, ARI REST and the ARI event WebSocket are all reachable.
+Postgres, ARI REST, the ARI event WebSocket, the media edge (when `MEDIA_EDGE_HEALTH_URL` is set) and the
+outbox relay are healthy.
+
+Every response carries `X-Request-Id` (a valid inbound value is echoed). Logs are structured JSON by default,
+including `requestId` and, on `/v1/calls/:uuid` and `/v1/messages/:uuid`, `callId`/`messageId`; set
+`LOG_JSON=false` for human-readable logs. On `SIGTERM` the API stops accepting new calls and hangs up live
+ones cleanly instead of leaving them for the next boot to mark failed.
 Quick start:
 
 ```
 POST /v1/gateways      {"name":"gsm-1","sipUser":"1001","sipPassword":"<12+ chars>"}
-POST /v1/applications  {"name":"bot","targetType":"websocket","targetUri":"pipecat","extraHeaders":"customerId=12345,language=es"}   # section in websocket_client.conf
+POST /v1/applications  {"name":"bot","targetType":"websocket","answerUrl":"http://host.docker.internal:7860/answer","extraHeaders":"customerId=12345,language=es"}
 POST /v1/numbers       {"msisdn":"+919876543210","gatewayId":"<id>","applicationId":"<id>"}
 POST /v1/calls         {"fromNumber":"+919876543210","toNumber":"+14155550100","applicationId":"<id>"}
-POST /v1/messages      {"fromNumber":"+919876543210","toNumber":"+14155550100","text":"hi"}
+POST /v1/messages      {"fromNumber":"+919876543210","toNumber":"+14155550100","text":"hi","applicationId":"<id>"}
 ```
+
+WebSocket applications get a generated `callbackSecret` in the create response (shown once); SIP applications must supply one (32–128 characters). The secret signs Answer URL and callback requests with `X-GSM2SIP-Signature-V3`.
 
 numbers are also auto-created from the gateway's `X-GW-Number-N` announcement after it registers.
 Webhooks go to the application's `webhookUrl`, signed with HMAC-SHA256 in
@@ -84,10 +93,17 @@ no SIP `180`); inbound uses the real ARI `Ring` state.
 SMS: `message.initiated`, `message.sent`, `message.submitted`, `message.delivered`,
 `message.undelivered`, `message.failed`, `message.received`. The payload is
 `{id, event, at, data}`, where `data` uses the same fields as the REST API
-and `id` is repeated in `X-GSM2SIP-Event-Id` (one id per event, reused by retries). Delivery
-retries with backoff on network errors, 5xx, 408 and 429; other 4xx responses are not retried.
-Delivery is in-memory, so events in flight when the API restarts are lost (an outbox table
-would be needed to close that gap).
+and `id` is repeated in `X-GSM2SIP-Event-Id` (one id per event, reused by retries). Each
+event is written to the `nest_outbox` table in the same transaction as the call/message row,
+so a restart does not lose it. The relay retries with backoff on network errors, 5xx, 408 and
+429; other 4xx responses are not retried, and an event that exhausts its 3 attempts is kept in
+`nest_outbox.dead_letters`. A daily job prunes `nest_outbox.inbox` after 30 days and dead
+letters after 14 days (`OUTBOX_INBOX_RETENTION_DAYS`, `OUTBOX_DEAD_LETTER_RETENTION_DAYS`).
+
+SMS events also go to the application's `messageUrl` (when set) as Plivo-style
+form/query parameters (`From`, `To`, `MessageUUID`, `Type`, `Direction`, `Status`,
+`Text` inbound, `Units` outbound, `Event`), signed with the V3 headers and the
+application's `callbackSecret`; see `docs/README.md` §5.2.2.
 
 Point the GSM2SIP app at: server = this host, user = `sipUser`, password = `sipPassword`.
 
@@ -139,25 +155,23 @@ e-commerce backend --POST /v1/calls (extraHeaders=customerId=...)--> control pla
   context API with a shared secret or private networking; keep PII out of the phone leg.
 - **Latency**: fetch concurrently/async before the first turn; the media stream is already up.
 
-## Tests (in Docker, no local Node needed)
+## Tests
 
 ```
-docker compose --profile test run --rm api-test   # unit + e2e, isolated Postgres 17
-docker compose --profile test rm -sf postgres-e2e # remove only the test database
-docker volume rm gsm2sip-telephony_e2e-pgdata     # optional: drop the e2e data
+pnpm install
+pnpm test          # unit tests (API + ws-edge)
+pnpm test:e2e      # optional: needs a disposable E2E_DATABASE_URL
 ```
 
-The `test` profile starts its own `postgres-e2e` container (control tables and Asterisk's
-`ps_*` tables via drizzle on boot) so it never touches the running stack's data. If you do
-have Node locally, `pnpm install` once at the repo root and then run `pnpm test` /
-`pnpm test:e2e` (or `pnpm --filter @gsm2sip-telephony/api test`).
+`pnpm test:e2e` truncates its database, so point `E2E_DATABASE_URL` at a disposable Postgres —
+never at the live stack's database. The e2e suite boots the full `AppModule` against real
+Postgres and a **fake ARI server** (provisioning + re-provisioning,
+inbound/outbound/transfer/hangup, SMS in/out/reports/dedupe, rebinding, auth, stale-SMS sweep).
 
 ## Verification
 
-`docker compose --profile test run --rm api-test` runs the suites in Docker against an isolated
-Postgres 17: 27 unit tests, and 21 end-to-end tests of the full `AppModule` against real Postgres
-and a **fake ARI server** (provisioning + re-provisioning, inbound/outbound/transfer/hangup,
-SMS in/out/reports/dedupe, rebinding, auth, stale-SMS sweep). The API refuses to start against an
+Use the live API for end-to-end checks: `GET /health`, then `X-API-Key` requests against
+`http://127.0.0.1:3080` (or the `api-testing` MCP). The API refuses to start against an
 un-migrated database.
 
 The live stack adds Asterisk 22.10.1 + a GSM2SIP gateway: PJSIP Realtime provisions endpoints
@@ -168,6 +182,6 @@ sent/received with delivery reports, and deleting a gateway removes its `ps_*` r
 
 - Gateways are identified by **SIP username** (`identify_by=username` on the provisioned endpoint): the app puts its SIP user in the `From` user part of every request, including SMS and delivery reports, so several phones behind one NAT/Docker bridge work and there is nothing per gateway to match or keep in sync. This is identification, not authentication — the endpoint still authenticates its SIP password — so the gateway belongs on a trusted network (it already uses untrusted-transport UDP for signalling).
 - Live-call state is in memory; a control restart marks in-flight calls `failed`.
-- `sipPassword` is stored in clear text (Asterisk digest auth needs it or an MD5 credential).
-- `websocket` applications reference sections of `websocket_client.conf`; adding a new one needs a conf edit + reload.
+- `gateways.sip_password_digest` stores only the HA1; the plaintext SIP password is never persisted server-side.
+- `websocket` applications use the stable `[edge]` section; other sections in `websocket_client.conf` are for manual dialing only.
 - Docker Desktop on Windows NATs UDP/RTP; a phone on the LAN may need host networking or a Linux host for audio.

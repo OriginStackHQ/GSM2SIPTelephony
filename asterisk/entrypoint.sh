@@ -2,7 +2,20 @@
 # Renders *.conf from /etc/asterisk-templates with the container environment,
 # so secrets and addresses are not baked into the repo.
 set -eu
-VARS='${ASTERISK_EXTERNAL_ADDRESS} ${ARI_USER} ${ARI_PASSWORD} ${POSTGRES_HOST} ${POSTGRES_USER} ${POSTGRES_PASSWORD} ${POSTGRES_DB} ${BOT_WS_URI} ${BOT_WS_USER} ${BOT_WS_PASSWORD} ${BOT_WS_TLS_ENABLED}'
+
+# Asterisk treats `;` as the start of a comment, so a secret containing one
+# would be silently truncated in the rendered .conf. Refuse to start instead.
+for name in POSTGRES_PASSWORD ARI_PASSWORD MEDIA_EDGE_PASSWORD; do
+  eval "value=\${$name:-}"
+  case "$value" in
+    *';'*)
+      echo "error: $name must not contain ';' (Asterisk .conf comment)" >&2
+      exit 1
+      ;;
+  esac
+done
+
+VARS='${ASTERISK_EXTERNAL_ADDRESS} ${ARI_USER} ${ARI_PASSWORD} ${POSTGRES_HOST} ${POSTGRES_USER} ${POSTGRES_PASSWORD} ${POSTGRES_DB} ${MEDIA_EDGE_URI} ${MEDIA_EDGE_USER} ${MEDIA_EDGE_PASSWORD} ${MEDIA_EDGE_TLS_ENABLED} ${MEDIA_EDGE_VERIFY_CERT}'
 for f in /etc/asterisk-templates/*.conf; do
   envsubst "$VARS" < "$f" > "/etc/asterisk/$(basename "$f")"
 done

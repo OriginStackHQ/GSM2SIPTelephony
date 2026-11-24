@@ -1,0 +1,13 @@
+[project]
+name = "simple-bot"
+version = "0.1.0"
+description = "Plivo Answer URL test bot for the GSM2SIPTelephony stack"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.141.1",
+    "loguru>=0.7.3",
+    "pipecat-ai[deepgram,openai]>=1.17.0",
+    "python-dotenv>=1.2.3",
+    "uvicorn>=0.52.4",
+]
