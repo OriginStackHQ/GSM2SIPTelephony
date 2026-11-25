@@ -333,7 +333,7 @@ Request — `application/x-www-form-urlencoded` on POST, or the same fields as a
 query string on GET (`answerMethod`):
 
 ```
-POST <answerUrl>
+POST <answerUrl>?ExtraHeaders=customerId%3D12345%2Clanguage%3Des
 Content-Type: application/x-www-form-urlencoded
 X-GSM2SIP-Signature-V3: <base64 HMAC-SHA256>
 X-GSM2SIP-Signature-V3-Nonce: <nonce>
@@ -349,7 +349,6 @@ Direction=inbound | outbound
 Event=StartApp
 CallStatus=ringing | in-progress
 ALegUUID=<call uuid>                 # Plivo field; transfer also sends it
-ExtraHeaders=customerId=12345,language=es
 ApplicationId=<application uuid>
 Leg=initial | transfer
 PreviousApplicationId=<uuid>         # transfer only
@@ -369,7 +368,8 @@ PreviousApplicationId=<uuid>         # transfer only
   Plivo call uuid; the Plivo names are kept so Plivo-shaped answer servers and
   bots read the field they expect.
 - `ExtraHeaders`: the current effective value (call DTO override or app
-  default), so the answer server can extend it.
+  default), URL-encoded in the `answerUrl` query string. It is not sent in the
+  form body, so a Plivo-shaped answer server reads it from the query.
 - Unknown fields are ignored by Plivo-shaped servers, so a server written for
   Plivo works with minimal change.
 - One attempt, no retries. Default timeout 5 s (`ANSWER_URL_TIMEOUT_MS`; Plivo
@@ -698,7 +698,8 @@ The stock `PlivoFrameSerializer` runs at 8 kHz; set
 Notes:
 
 - `auto_hang_up=False` is mandatory: the default calls Plivo's REST API. End the
-  call by closing the WebSocket; `keepCallAlive=true` keeps the GSM side up.
+  call by closing the WebSocket with a normal close (`1000`); the relay closes
+  the GSM side. An abnormal close keeps the 30 s reattach window.
 - A conversational bot must set `bidirectional="true"` in `<Stream>` (or the
   application default); the Plivo default is `false` and `playAudio` is ignored.
 - `parse_telephony_websocket` consumes `start`; `PlivoFrameSerializer.deserialize`
@@ -726,8 +727,9 @@ Rules:
 - Internal format is `key1=value1,key2=value2`.
 - Plivo Answer responses and `<Stream>` accept `;` as the separator; normalize to
   `,` internally and back to `;` for the bot's `extra_headers`.
-- Keys: `[A-Za-z0-9_.-]+`. Values must not contain `,`, `=`, or `;`. Max 1000
-  characters. Reject control characters.
+- Keys: `[A-Za-z0-9_.-]+`. Values must not contain `,`, `=`, or `;`. Max 512
+  characters (matches Plivo's `<Stream extraHeaders>` limit). Reject control
+  characters.
 - Do not put `direction` in the application's static `extraHeaders`; it is a
   top-level dial parameter in `buildAppDial()` (`apps/api/src/modules/calls/dial-string.ts`).
 - Precedence: **answer response > call DTO > application default** (replace, not
@@ -885,18 +887,21 @@ Audio framing:
 ### 8.5 Lifecycle, `keepCallAlive`, status callbacks
 
 - Bot WS open → `started` callback.
-- Bot WS closes normally → `stopped` callback (`StatusReason: "completed"`,
-  `Duration` in seconds).
+- Bot WS closes normally (`1000`) → `stopped` callback (`StatusReason:
+  "completed"`, `Duration` in seconds), and the Asterisk leg is closed. This is
+  how a bot ends the call, whatever framework it uses.
 - Bot WS connection fails → `failed` callback (`StatusReason:
 "connection_failed"`), then close the Asterisk WS unless `keepCallAlive=true`.
-- `keepCallAlive=true`: on bot close, do **not** close the Asterisk WS. Asterisk
-  generates silence when no packets arrive, so the call stays up until the GSM
-  side hangs up. `stopped` is still sent. The relay stays tracked until the
-  Asterisk socket ends, so `/health` and later reconnects see the live media
-  leg.
-- `keepCallAlive=false`: close the Asterisk WS; Asterisk hangs up the app leg.
+- Asterisk WS closes normally (`1000`/`1001`) → the bot WS is closed
+  immediately. This is a caller hangup or an API finalize.
+- Asterisk WS closes abnormally (`1006`/`1011`) with `keepCallAlive=true` → the
+  bot WS stays open for a 30 s reattach window, then closes. This covers a
+  transient Asterisk reconnect.
+- `keepCallAlive=false`: close the Asterisk WS on any bot close; Asterisk hangs
+  up the app leg.
+- A bot `hangup` event closes the Asterisk leg, not just the bot WS.
 - Plivo has no `HANGUP` bot event. End the call by closing the bot WS
-  (`auto_hang_up=False`); the app leg then follows `keepCallAlive`.
+  (`auto_hang_up=False`); the relay closes the Asterisk leg on a normal close.
 - Stream status callbacks use `statusCallbackMethod` (`POST`/`GET`), a 2 s
   timeout (`STATUS_TIMEOUT_MS`), one attempt, and include `CallUUID`,
   `StreamID`, `Event`, `Timestamp`, `From`, `To`, `Direction`, plus
@@ -1103,9 +1108,9 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 - Application validation: defaults per field; `ws://`/`http://` rejected without
   `ALLOW_INSECURE_WS`; userinfo/fragment/control chars rejected; write-only
   secrets.
-- Answer URL: form/query body and V3 signature; Plivo field names; XML and JSON parsing;
-  DTD/XXE rejection; timeout; 100 KB cap; missing `<Stream>`; invalid
-  `contentType`.
+- Answer URL: form/query body and V3 signature; `ExtraHeaders` in the query;
+  Plivo field names; XML and JSON parsing; DTD/XXE rejection; timeout; 100 KB
+  cap; missing `<Stream>`; invalid `contentType`.
 - Header merge: response > DTO > app; `;` ↔ `,`; invalid keys/values rejected.
 - Codec: bare and parameterised μ-law accepted; L16 rejected.
 - SSRF: `ipaddr.js` ranges, IPv4-mapped, NAT64, 6to4, zone IDs.
@@ -1172,7 +1177,7 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 | `PlivoFrameSerializer` auto hang-up calls Plivo REST | Document `auto_hang_up=False`; closing the socket ends the call                                     |
 | `sendDTMF` needs ARI                                 | API internal endpoint; keep ARI creds out of the edge                                               |
 | `clearAudio` cannot flush Asterisk's queued frames   | Best effort; ≤1 frame (20 ms) may still play                                                        |
-| `keepCallAlive` semantics                            | Keep the Asterisk WS open; Asterisk generates silence                                               |
+| `keepCallAlive` semantics                            | Normal close (1000/1001) ends the call; abnormal close keeps a 30 s reattach window                 |
 | L16                                                  | Not supported; μ-law is the only codec                                                              |
 | Asterisk 22.10.1 lacks ping/proxy/write_timeout      | Bump to 22.12+/23 later and re-verify                                                               |
 

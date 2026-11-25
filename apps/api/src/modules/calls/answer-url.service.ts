@@ -47,6 +47,13 @@ export class AnswerUrlError extends Error {
 
 const MAX_ANSWER_BYTES = 100_000;
 
+/** Append a query parameter without normalising the configured URL. */
+function withQuery(url: string, key: string, value: string): string {
+  if (!value) return url;
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+}
+
 /**
  * Answer URL resolution. One request per application leg; the
  * response's `<Stream>`/JSON decides the media URL and overrides the application
@@ -79,6 +86,8 @@ export class AnswerUrlService {
     ctx: ResolveContext,
   ): Promise<ResolvedTarget> {
     await this.assertUrl(app.answerUrl, "answer", "answerUrl");
+    const extraHeaders =
+      normalizeExtraHeaders(ctx.extraHeaders ?? app.extraHeaders) ?? "";
     const params = {
       ...this.callbacks.base(
         {
@@ -91,14 +100,16 @@ export class AnswerUrlService {
         "StartApp",
       ),
       ALegUUID: ctx.callUuid,
-      ExtraHeaders:
-        normalizeExtraHeaders(ctx.extraHeaders ?? app.extraHeaders) ?? "",
       ApplicationId: app.id,
       Leg: ctx.leg,
       ...(ctx.previousApplicationId
         ? { PreviousApplicationId: ctx.previousApplicationId }
         : {}),
     };
+    // The per-call context travels only in the answer_url query, matching
+    // Plivo (which preserves the query string but does not forward custom form
+    // fields).
+    const answerUrl = withQuery(app.answerUrl, "ExtraHeaders", extraHeaders);
 
     const headers: Record<string, string> = {
       "X-GSM-Call-Id": ctx.callUuid,
@@ -115,7 +126,7 @@ export class AnswerUrlService {
       res = await this.callbacks.answer(
         app,
         method,
-        app.answerUrl,
+        answerUrl,
         params,
         headers,
         this.timeoutMs,

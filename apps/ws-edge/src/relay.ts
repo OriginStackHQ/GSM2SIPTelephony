@@ -70,14 +70,19 @@ export class Relay {
       void this.status("failed", "connection_failed");
       if (!this.grant.keepCallAlive) this.asterisk.close(1011, "target failed");
     });
-    this.target.on("close", () => {
+    this.target.on("close", (code) => {
       if (this.targetClosed) return;
       this.targetClosed = true;
       if (!this.failed && !this.stopped) {
         this.stopped = true;
         void this.status("stopped", "completed");
       }
-      if (!this.grant.keepCallAlive) this.asterisk.close(1000, "target closed");
+      // A graceful close (1000) means the bot ended the conversation, whatever
+      // framework it uses (Pipecat, LiveKit, custom). Close the call leg now.
+      // An abnormal close keeps the reattach window for transfers/reconnects.
+      if (!this.grant.keepCallAlive || code === 1000) {
+        this.asterisk.close(1000, "target closed");
+      }
       this.finish();
     });
   }
@@ -116,13 +121,22 @@ export class Relay {
     this.asteriskClosed = false;
     ws.on("message", (data, isBinary) => this.fromAsterisk(data, isBinary));
     for (const m of early) this.fromAsterisk(m.data, m.isBinary);
-    ws.on("close", () => {
+    ws.on("close", (code, reason) => {
       if (this.asteriskClosed) return;
       this.asteriskClosed = true;
-      if (!this.grant.keepCallAlive) {
+      log(
+        `asterisk closed for call ${this.grant.callId}: code=${code} reason=${reason.toString()}`,
+      );
+      // A normal close (1000/1001) means the call leg ended (caller hung up or
+      // the API finalized the call). Close the bot WebSocket now. An abnormal
+      // close keeps the reattach window for a transient Asterisk reconnect.
+      if (
+        !this.grant.keepCallAlive ||
+        code === 1000 ||
+        code === 1001
+      ) {
         this.target.close(1000, "asterisk closed");
       } else if (!this.targetClosed) {
-        // Wait briefly for an Asterisk reconnect that reuses the upstream target.
         this.reattachTimer = setTimeout(() => {
           this.target.close(1000, "asterisk not reattached");
         }, 30_000);
@@ -288,7 +302,9 @@ export class Relay {
         void this.sendDtmf(event.digits);
         break;
       case "hangup":
-        this.target.close(1000, "target hangup");
+        // The bot asked to end the call: close the call leg, not just the
+        // media WebSocket.
+        this.asterisk.close(1000, "target hangup");
         break;
       default:
         break;

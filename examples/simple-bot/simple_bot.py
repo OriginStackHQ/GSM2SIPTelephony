@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 from loguru import logger
-from pipecat.frames.frames import TTSSpeakFrame
+from pipecat.frames.frames import EndWorkerFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_response_universal import (
@@ -27,9 +27,11 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.serializers.plivo import PlivoFrameSerializer
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.flux.tts import DeepgramFluxTTSService
+from pipecat.services.llm_service import FunctionCallParams
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
@@ -47,8 +49,43 @@ PIPELINE_SAMPLE_RATE = 16000
 SYSTEM_PROMPT = (
     "You are a friendly phone assistant. Your replies are converted to speech, "
     "so answer in one short sentence and never use emojis, markdown or special "
-    "characters. If the caller is silent, ask if they are still there."
+    "characters. If the caller is silent, ask if they are still there. "
+    "When the caller says goodbye, asks to end the call, or the conversation is "
+    "finished, call the end_conversation tool."
 )
+
+
+def build_end_conversation():
+    ended = False
+
+    async def end_conversation(params: FunctionCallParams):
+        """End the conversation and shut down the bot.
+
+        Call this when the caller says goodbye, asks to end the call, or the task
+        is complete. Say a short goodbye first.
+        """
+        nonlocal ended
+        if ended:
+            # The LLM can re-call the tool after the first result; do not play
+            # the goodbye twice or push a second end frame.
+            await params.result_callback(None)
+            return
+        ended = True
+
+        await params.llm.push_frame(
+            TTSSpeakFrame("Thank you for calling. Goodbye!")
+        )
+
+        # `None` tells the LLM not to generate a follow-up response, so the
+        # goodbye is spoken once (by the TTSSpeakFrame above).
+        await params.result_callback(None)
+
+        # Graceful shutdown: the worker converts this to an EndFrame, the
+        # pipeline drains, and the transport closes the media WebSocket.
+        await params.llm.push_frame(EndWorkerFrame(), FrameDirection.DOWNSTREAM)
+
+    return end_conversation
+
 
 app = FastAPI(title="GSM2SIP temporary inbound bot")
 
@@ -95,10 +132,19 @@ def create_tts() -> DeepgramFluxTTSService:
 @app.api_route("/answer", methods=["GET", "POST"])
 async def answer(request: Request) -> Response:
     """Answer URL: point the media stream back at this server."""
+    # Plivo-like precedence: the answer_url query (caller context) wins over
+    # the form body (provider params).
+    form: dict[str, str] = {}
     if request.method == "POST":
-        form = dict(parse_qsl((await request.body()).decode("utf-8"), keep_blank_values=True))
-    else:
-        form = request.query_params
+        form.update(
+            dict(
+                parse_qsl(
+                    (await request.body()).decode("utf-8"),
+                    keep_blank_values=True,
+                )
+            )
+        )
+    form.update(dict(request.query_params))
 
     host = request.headers.get("host")
     if not host:
@@ -146,7 +192,7 @@ async def run_bot(websocket: WebSocket, call_id: str) -> None:
         ),
     )
 
-    context = LLMContext()
+    context = LLMContext(tools=[build_end_conversation()])
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(),

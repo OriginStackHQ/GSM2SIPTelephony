@@ -56,7 +56,7 @@ const sharedFields = {
   hangupMethod: statusCallbackMethod.optional(),
   messageUrl: httpUrl.optional(),
   messageMethod: statusCallbackMethod.optional(),
-  extraHeaders: z.string().max(1000).optional(),
+  extraHeaders: z.string().max(512).optional(),
 } as const;
 
 type Combination = {
@@ -123,7 +123,7 @@ export const updateApplicationSchema = z
     messageUrl: httpUrl.nullish(),
     messageMethod: statusCallbackMethod.nullish(),
     webhookUrl: httpUrl.nullish(),
-    extraHeaders: z.string().max(1000).nullish(),
+    extraHeaders: z.string().max(512).nullish(),
     enabled: z.boolean().optional(),
   })
   .superRefine((v, ctx) => {

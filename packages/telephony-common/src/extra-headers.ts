@@ -1,4 +1,4 @@
-export const EXTRA_HEADERS_MAX = 1000;
+export const EXTRA_HEADERS_MAX = 512;
 const KEY = /^[A-Za-z0-9_.-]+$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 

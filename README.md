@@ -110,8 +110,9 @@ Point the GSM2SIP app at: server = this host, user = `sipUser`, password = `sipP
 ## Bot context (Plivo-compatible)
 
 The application's `extraHeaders` (and the optional per-call override on `POST /v1/calls`) uses
-Plivo's `key1=value1,key2=value2` format. The application leg receives it as the
-`extraHeaders` variable; chan_websocket appends it to the media WebSocket query string, e.g.
+Plivo's `key1=value1,key2=value2` format. The Answer URL request carries it in the query
+string (`?ExtraHeaders=...`), and the application leg receives it as the `extraHeaders`
+variable; chan_websocket appends it to the media WebSocket query string, e.g.
 `?callId=...&extraHeaders=agentType%3Dsales`. Plivo's own Start Stream payload calls this
 field `extraHeaders` too, so the bot reads the same key on either platform.
 
@@ -121,8 +122,8 @@ media WebSocket query parameter.
 
 ### Large context (e-commerce, CRM, ...)
 
-`extraHeaders` is capped at **1000 characters** by the API — well below Plivo's 4 KB
-WebSocket payload limit — so it is for **small metadata only**. Do not send orders,
+`extraHeaders` is capped at **512 characters** by the API — matching Plivo's
+`<Stream extraHeaders>` limit — so it is for **small metadata only**. Do not send orders,
 addresses, carts, or any large/PII payload through it (the value appears in Asterisk and
 Plivo logs).
 

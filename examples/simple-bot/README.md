@@ -37,8 +37,14 @@ Endpoints:
 
 - `GET|POST /answer` — Answer URL; returns the `<Stream>` XML and embeds the
   caller's `CallUUID`/`From`/`To`/`Direction`/`ExtraHeaders` in the WebSocket URL.
+  The `answer_url` query wins over the form body, so the stack can send the
+  per-call context in the query (Plivo-style).
 - `WS /ws` — Plivo media stream (the stack's `ws-edge` relays Asterisk audio here).
 - `GET /health` — liveness probe.
+
+The bot registers an `end_conversation` tool. When the caller says goodbye, the
+LLM calls it: the bot says a short goodbye, pushes `EndWorkerFrame`, and closes
+the WebSocket. The relay closes the call leg on a normal close (`1000`).
 
 The bot must listen on `0.0.0.0` so the `ws-edge` container can reach it via
 `host.docker.internal`.

@@ -15,7 +15,7 @@ export const createCallSchema = z
      * Optional per-call override of the application's context, in
      * `key1=value1,key2=value2` format. Applies only to this call.
      */
-    extraHeaders: z.string().max(1000).optional(),
+    extraHeaders: z.string().max(512).optional(),
   })
   .superRefine((v, ctx) => {
     if (!v.extraHeaders) return;
