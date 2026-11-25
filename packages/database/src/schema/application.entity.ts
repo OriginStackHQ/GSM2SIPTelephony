@@ -9,41 +9,30 @@ import {
   varchar,
 } from "drizzle-orm/pg-core";
 
-export type TargetType = "websocket" | "sip";
 export type CallbackMethod = "POST" | "GET";
 
+/**
+ * A voice application. Inbound calls on a number bound to
+ * this application fetch `answerUrl` (or `fallbackAnswerUrl` when the primary
+ * is unreachable or returns invalid XML) and expect a `<Response><Stream>`
+ * document. `hangupUrl` is notified when the call ends.
+ */
 export const applications = pgTable(
   "applications",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     name: varchar("name", { length: 100 }).notNull(),
-    targetType: varchar("target_type", { length: 16 })
-      .$type<TargetType>()
-      .notNull(),
-    /**
-     * websocket: the per-application Answer URL (https://). The API requests
-     * it with the wire field names and expects a `<Response><Stream>`; the
-     * media WebSocket goes to the URL that response returns.
-     * sip: the PJSIP dial string (e.g. PJSIP/2000).
-     */
+    /** Requested when an inbound call reaches a number bound to this app. */
     answerUrl: varchar("answer_url", { length: 500 }).notNull(),
     answerMethod: varchar("answer_method", {
       length: 8,
     }).$type<CallbackMethod>(),
-    /** Encrypted HMAC secret for every application callback. */
-    callbackSecret: varchar("callback_secret", { length: 256 }),
-    /** `<Stream>` content type; defaults to 8 kHz μ-law. */
-    contentType: varchar("content_type", { length: 64 }),
-    bidirectional: boolean("bidirectional").notNull().default(false),
-    keepCallAlive: boolean("keep_call_alive").notNull().default(false),
-    statusCallbackUrl: varchar("status_callback_url", { length: 500 }),
-    statusCallbackMethod: varchar("status_callback_method", {
+    /** Requested when `answerUrl` is unreachable or returns invalid XML. */
+    fallbackAnswerUrl: varchar("fallback_answer_url", { length: 500 }),
+    fallbackMethod: varchar("fallback_method", {
       length: 8,
     }).$type<CallbackMethod>(),
-    /** Called when the call starts ringing. */
-    ringUrl: varchar("ring_url", { length: 500 }),
-    ringMethod: varchar("ring_method", { length: 8 }).$type<CallbackMethod>(),
-    /** Called once the call reaches a terminal state. */
+    /** Notified once the call reaches a terminal state. Defaults to answerUrl. */
     hangupUrl: varchar("hangup_url", { length: 500 }),
     hangupMethod: varchar("hangup_method", {
       length: 8,
@@ -53,13 +42,6 @@ export const applications = pgTable(
     messageMethod: varchar("message_method", {
       length: 8,
     }).$type<CallbackMethod>(),
-    webhookUrl: varchar("webhook_url", { length: 500 }),
-    /**
-     * `key1=value1,key2=value2` headers for the application. Sent to the
-     * Answer URL, overridable per call, and delivered to the application as
-     * `extra_headers` (the wire uses `;`).
-     */
-    extraHeaders: varchar("extra_headers", { length: 1000 }),
     enabled: boolean("enabled").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -72,20 +54,12 @@ export const applications = pgTable(
   (t) => [
     unique("applications_name_key").on(t.name),
     check(
-      "applications_target_type_check",
-      sql`${t.targetType} in ('websocket', 'sip')`,
-    ),
-    check(
       "applications_answer_method_check",
       sql`${t.answerMethod} is null or ${t.answerMethod} in ('POST', 'GET')`,
     ),
     check(
-      "applications_status_callback_method_check",
-      sql`${t.statusCallbackMethod} is null or ${t.statusCallbackMethod} in ('POST', 'GET')`,
-    ),
-    check(
-      "applications_ring_method_check",
-      sql`${t.ringMethod} is null or ${t.ringMethod} in ('POST', 'GET')`,
+      "applications_fallback_method_check",
+      sql`${t.fallbackMethod} is null or ${t.fallbackMethod} in ('POST', 'GET')`,
     ),
     check(
       "applications_hangup_method_check",

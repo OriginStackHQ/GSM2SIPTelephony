@@ -1,8 +1,5 @@
 import { urlShapeProblem } from "@gsm2sip-telephony/telephony-common";
-import {
-  assertSafeTargetUrl,
-  isPrivateAddress,
-} from "../src/safe-target.js";
+import { assertSafeTargetUrl, isPrivateAddress } from "../src/safe-target.js";
 
 const targetUrlProblem = (raw: string, allowInsecure = false) =>
   urlShapeProblem(raw, "media", { allowInsecure });

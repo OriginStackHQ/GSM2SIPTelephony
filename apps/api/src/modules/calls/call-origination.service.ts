@@ -7,7 +7,7 @@ import { buildAppDial } from "./dial-string.js";
 
 export const APP_LEG_TIMEOUT_S = 30;
 
-/** Originates the application leg (WebSocket or SIP) for a call session. */
+/** Originates the application leg (WebSocket media) for a call session. */
 @Injectable()
 export class CallOriginationService {
   constructor(
@@ -21,53 +21,41 @@ export class CallOriginationService {
     s: CallSession,
     channelId: string,
     args: string,
-    application = s.application,
+    media = s.media,
     extraHeaders: string | null = s.extraHeaders,
-    leg: "initial" | "transfer" = "initial",
   ) {
-    let grantId: string | undefined;
-    let codec: "ulaw" | undefined;
-    let effectiveHeaders = extraHeaders;
-    if (application.targetType === "websocket") {
-      const resolved = await this.answerUrls.resolve(application, {
-        callUuid: s.callUuid,
-        fromNumber: s.fromNumber,
-        toNumber: s.toNumber,
-        direction: s.direction,
-        callStatus:
-          s.direction === "inbound" && !s.answered ? "ringing" : "in-progress",
-        leg,
-        extraHeaders,
-        previousApplicationId:
-          leg === "transfer" ? s.application.id : undefined,
-      });
-      effectiveHeaders = resolved.extraHeaders;
-      codec = resolved.codec;
-      const grant = await this.grants.create({
-        callUuid: s.callUuid,
-        applicationId: application.id,
-        codec: resolved.codec,
-        uri: resolved.uri,
-        extraHeaders: resolved.extraHeaders,
-        contentType: resolved.contentType,
-        bidirectional: resolved.bidirectional,
-        keepCallAlive: resolved.keepCallAlive,
-        statusCallbackUrl: resolved.statusCallbackUrl,
-        statusCallbackMethod: resolved.statusCallbackMethod,
-        statusCallbackSecret: resolved.statusCallbackSecret,
-      });
-      grantId = grant.id;
-    }
+    const resolved = await this.answerUrls.resolve(media, {
+      callUuid: s.callUuid,
+      fromNumber: s.fromNumber,
+      toNumber: s.toNumber,
+      direction: s.direction,
+      callStatus:
+        s.direction === "inbound" && !s.answered ? "ringing" : "in-progress",
+      extraHeaders,
+    });
+    const grant = await this.grants.create({
+      callUuid: s.callUuid,
+      applicationId: media.id,
+      codec: resolved.codec,
+      uri: resolved.uri,
+      extraHeaders: resolved.extraHeaders,
+      contentType: resolved.contentType,
+      bidirectional: resolved.bidirectional,
+      keepCallAlive: resolved.keepCallAlive,
+      statusCallbackUrl: resolved.statusCallbackUrl,
+      statusCallbackMethod: resolved.statusCallbackMethod,
+      statusCallbackSecret: resolved.statusCallbackSecret,
+    });
     await this.ari.originate({
-      endpoint: buildAppDial(application, {
+      endpoint: buildAppDial({
         callUuid: s.callUuid,
         toNumber: s.toNumber,
         fromNumber: s.fromNumber,
         direction: s.direction,
         gatewayEndpoint: s.gateway.sipUser,
-        extraHeaders: effectiveHeaders,
-        grantId,
-        codec,
+        extraHeaders: resolved.extraHeaders,
+        grantId: grant.id,
+        codec: resolved.codec,
       }),
       app: this.ari.app,
       appArgs: args,

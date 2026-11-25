@@ -4,17 +4,8 @@ import {
   InjectDrizzle,
   type Database,
 } from "../../database/database.module.js";
-import {
-  calls,
-  type Call,
-  type CallStatus,
-  type Transaction,
-} from "@gsm2sip-telephony/database";
+import { calls, type CallStatus } from "@gsm2sip-telephony/database";
 import { AriClient } from "../ari/ari.client.js";
-import {
-  WebhooksService,
-  type WebhookEvent,
-} from "../webhooks/webhooks.service.js";
 import {
   CallEnd,
   HangupSource,
@@ -28,14 +19,6 @@ import { APP_LEG_TIMEOUT_S } from "./call-origination.service.js";
 
 export const WATCHDOG_MS = (APP_LEG_TIMEOUT_S + 15) * 1000;
 
-/** One terminal event per call: the outcome-specific one, or call.completed. */
-const TERMINAL_EVENT: Partial<Record<CallStatus, WebhookEvent>> = {
-  busy: "call.busy",
-  "no-answer": "call.no-answer",
-  failed: "call.failed",
-  cancelled: "call.cancelled",
-};
-
 /** Shared call operations used by both the ARI event handler and the HTTP API. */
 @Injectable()
 export class CallLifecycleService implements BeforeApplicationShutdown {
@@ -45,7 +28,6 @@ export class CallLifecycleService implements BeforeApplicationShutdown {
     @InjectDrizzle() private readonly db: Database,
     private readonly ari: AriClient,
     private readonly sessions: CallSessions,
-    private readonly webhooks: WebhooksService,
     private readonly grants: MediaGrantsService,
     private readonly callNotifications: CallCallbacksService,
   ) {}
@@ -80,23 +62,6 @@ export class CallLifecycleService implements BeforeApplicationShutdown {
     s.watchdog = undefined;
   }
 
-  /** Queue the stored row's webhook in the caller's transaction. */
-  async enqueueRecorded(
-    tx: Transaction,
-    s: CallSession,
-    event: WebhookEvent,
-    call: Call,
-  ) {
-    await this.webhooks.enqueue(
-      tx,
-      s.application.webhookUrl,
-      event,
-      call,
-      s.callUuid,
-    );
-    return call;
-  }
-
   /** Alerting: emitted once per call even though ARI can repeat ChannelStateChange. */
   async markRinging(s: CallSession) {
     if (s.ringingNotified || s.ended) return;
@@ -112,15 +77,14 @@ export class CallLifecycleService implements BeforeApplicationShutdown {
           ),
         )
         .returning();
-      if (!call) return null;
-      return this.enqueueRecorded(tx, s, "call.ringing", call);
+      return call ?? null;
     });
     // Set after the write so a DB failure can be retried; a no-op update
     // (already answered/terminal) must not be retried.
     s.ringingNotified = true;
     if (!call) return;
-    this.webhooks.notify();
-    this.callNotifications.ring(s, call);
+    // Inbound calls have no ring URL; only outbound calls get one.
+    if (s.direction === "outbound") this.callNotifications.ring(s, call);
   }
 
   async markAnswered(s: CallSession) {
@@ -146,11 +110,9 @@ export class CallLifecycleService implements BeforeApplicationShutdown {
           ),
         )
         .returning();
-      if (!call) return null;
-      return this.enqueueRecorded(tx, s, "call.answered", call);
+      return call ?? null;
     });
     if (!call) return;
-    this.webhooks.notify();
   }
 
   /** Fire-and-forget teardown for timers/event handlers: never rejects. */
@@ -162,7 +124,7 @@ export class CallLifecycleService implements BeforeApplicationShutdown {
     }
   }
 
-  /** Idempotent teardown: hang up both legs, drop the bridge, close the record, fire call.completed. */
+  /** Idempotent teardown: hang up both legs, drop the bridge, close the record. */
   async finalize(s: CallSession, end: CallEnd) {
     if (s.ended) return;
     s.ended = true;
@@ -206,26 +168,15 @@ export class CallLifecycleService implements BeforeApplicationShutdown {
               cause: end.cause,
               source: end.source,
             }),
-            hangupCause: end.cause,
+            hangupCause: q850,
             hangupSource: end.source,
             endedAt: new Date(),
           })
           .where(eq(calls.uuid, s.callUuid))
           .returning();
-        if (row) {
-          const event = TERMINAL_EVENT[row.status] ?? "call.completed";
-          await this.webhooks.enqueue(
-            tx,
-            s.application.webhookUrl,
-            event,
-            row,
-            s.callUuid,
-          );
-        }
         return row;
       });
       if (call) {
-        this.webhooks.notify();
         this.callNotifications.hangup(s, call);
       }
       this.log.log(

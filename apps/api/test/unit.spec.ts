@@ -1,7 +1,11 @@
 import { ServiceUnavailableException } from "@nestjs/common";
 import { requestIdFrom } from "../src/common/logging/request-id.middleware.js";
-import { resolveEndStatus } from "../src/modules/calls/call-status.js";
+import {
+  hangupSourceName,
+  resolveEndStatus,
+} from "../src/modules/calls/call-status.js";
 import { CallLifecycleService } from "../src/modules/calls/call-lifecycle.service.js";
+import { CallCallbacksService } from "../src/modules/calls/call-callbacks.service.js";
 import {
   CallSessions,
   type CallSession,
@@ -44,21 +48,7 @@ import { RootController } from "../src/root.controller.js";
 import { signV3, v3Payload } from "@gsm2sip-telephony/callback-signature";
 import { ConfigService } from "@nestjs/config";
 import type { HttpClient } from "@nestjs/http-client";
-import {
-  NonRetryableMessageError,
-  type Outbox,
-  type OutboxDeadLetters,
-  type OutboxHandlerContext,
-  type OutboxInbox,
-} from "@nestjs/outbox";
-import type { Transaction } from "@gsm2sip-telephony/database";
-import { createHmac } from "crypto";
 import type { AppConfig } from "../src/config/configuration.js";
-import {
-  WebhooksService,
-  type WebhookPayload,
-} from "../src/modules/webhooks/webhooks.service.js";
-import { OutboxRetentionService } from "../src/modules/retention/outbox-retention.service.js";
 
 describe("E.164", () => {
   it.each(["+919876543210", "+14155550100"])("accepts %s", (n) =>
@@ -86,19 +76,14 @@ describe("dial strings", () => {
     grantId: "grant-1",
     codec: "ulaw" as const,
   };
-  const app = {
-    targetType: "websocket" as const,
-    answerUrl: "https://app.example.com/answer",
-  };
-
-  it("websocket target dials the stable edge section with the grant", () => {
-    expect(buildAppDial(app, ctx)).toBe(
+  it("dials the stable edge section with the grant", () => {
+    expect(buildAppDial(ctx)).toBe(
       "WebSocket/edge/c(ulaw)v(grant=grant-1,callId=u-1,toNumber=%2B911111111111,fromNumber=%2B922222222222,gateway=PJSIP%2F1001,direction=outbound)f(json)",
     );
   });
   it("forwards wire-style extraHeaders", () => {
     expect(
-      buildAppDial(app, {
+      buildAppDial({
         ...ctx,
         extraHeaders: "customerId=12345,language=es",
       }),
@@ -106,15 +91,8 @@ describe("dial strings", () => {
       "WebSocket/edge/c(ulaw)v(grant=grant-1,callId=u-1,toNumber=%2B911111111111,fromNumber=%2B922222222222,gateway=PJSIP%2F1001,direction=outbound,extraHeaders=customerId%3D12345%2Clanguage%3Des)f(json)",
     );
   });
-  it("websocket requires a grant", () => {
-    expect(() => buildAppDial(app, { ...ctx, grantId: undefined })).toThrow(
-      /grant/,
-    );
-  });
-  it("sip target is used verbatim", () => {
-    expect(
-      buildAppDial({ targetType: "sip", answerUrl: "PJSIP/2000" }, ctx),
-    ).toBe("PJSIP/2000");
+  it("requires a grant", () => {
+    expect(() => buildAppDial({ ...ctx, grantId: undefined })).toThrow(/grant/);
   });
   it("escapes the characters ast_uri_verify_encoded rejects", () => {
     expect(encodeDialValue("a!b'c(d)e*f~g+h")).toBe(
@@ -134,21 +112,17 @@ describe("dial strings", () => {
 });
 
 describe("answerUrl and answer parsing", () => {
-  it("websocket accepts an https Answer URL and rejects a section name", () => {
+  it("accepts an https Answer URL and rejects a section name", () => {
     expect(
       createApplicationSchema.safeParse({
         name: "voice-app",
-        targetType: "websocket",
         answerUrl: "https://app.example.com/answer",
-        callbackSecret: "ws-callback-secret-0123456789abcdef",
       }).success,
     ).toBe(true);
     expect(
       createApplicationSchema.safeParse({
         name: "voice-app",
-        targetType: "websocket",
         answerUrl: "pipecat",
-        callbackSecret: "ws-callback-secret-0123456789abcdef",
       }).success,
     ).toBe(false);
   });
@@ -163,21 +137,19 @@ describe("answerUrl and answer parsing", () => {
       expect(
         createApplicationSchema.safeParse({
           name: "voice-app",
-          targetType: "websocket",
           answerUrl,
         }).success,
       ).toBe(false);
   });
 
-  it("rejects L16", () => {
+  it("accepts a fallback Answer URL", () => {
     expect(
       createApplicationSchema.safeParse({
         name: "voice-app",
-        targetType: "websocket",
         answerUrl: "https://app.example.com/answer",
-        contentType: "audio/x-l16;rate=16000",
+        fallbackAnswerUrl: "https://app.example.com/fallback",
       }).success,
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("parses the XML Stream and its attributes", () => {
@@ -258,7 +230,7 @@ describe("per-call extraHeaders", () => {
   const base = {
     fromNumber: "+919876543210",
     toNumber: "+14155550100",
-    applicationId: "00000000-0000-4000-8000-000000000000",
+    answerUrl: "https://voice.example.com/api/calls/answer",
   };
 
   it("accepts a valid key=value list", () => {
@@ -333,19 +305,38 @@ describe("resolveEndStatus", () => {
       "no-answer",
     );
   });
-  it("inbound: caller hangs up early = cancelled, app leg dies = failed, unrouted = failed", () => {
+  it("inbound: caller hangs up early = canceled, app leg dies = failed, unrouted = failed", () => {
     expect(resolveEndStatus({ ...i, cause: 16, source: "gsm" })).toBe(
-      "cancelled",
+      "canceled",
     );
     expect(resolveEndStatus({ ...i, cause: 38, source: "app" })).toBe("failed");
     expect(resolveEndStatus({ ...i, cause: 21, source: "unrouted" })).toBe(
       "failed",
     );
   });
-  it("api hangup before answer = cancelled", () =>
+  it("api hangup before answer = canceled", () =>
     expect(resolveEndStatus({ ...o, cause: 16, source: "api" })).toBe(
-      "cancelled",
+      "canceled",
     ));
+});
+
+describe("hangupSourceName", () => {
+  it("maps the human GSM leg by direction", () => {
+    expect(hangupSourceName("gsm", "inbound")).toBe("Caller");
+    expect(hangupSourceName("gsm", "outbound")).toBe("Callee");
+  });
+  it("maps an app-initiated hangup to the platform, not the callee", () => {
+    expect(hangupSourceName("app", "outbound")).toBe("GSM2SIP");
+    expect(hangupSourceName("app", "inbound")).toBe("GSM2SIP");
+  });
+  it("maps the remaining sources", () => {
+    expect(hangupSourceName("api", "outbound")).toBe("API Request");
+    expect(hangupSourceName("timeout", "outbound")).toBe("GSM2SIP");
+    expect(hangupSourceName("unrouted", "inbound")).toBe("Error");
+    expect(hangupSourceName("control", "outbound")).toBe("Error");
+    expect(hangupSourceName("answer_url", "inbound")).toBe("Answer XML");
+    expect(hangupSourceName(null, "outbound")).toBeNull();
+  });
 });
 
 describe("SMS headers & reports", () => {
@@ -412,11 +403,10 @@ describe("update DTOs can clear optional fields with null", () => {
     expect(ok(updateGatewaySchema, { host: "10.0.0.1" })).toBe(false);
   });
 
-  it("application webhookUrl and extraHeaders accept null", () => {
+  it("application fallbackAnswerUrl accepts null", () => {
     expect(
       ok(updateApplicationSchema, {
-        webhookUrl: null,
-        extraHeaders: null,
+        fallbackAnswerUrl: null,
       }),
     ).toBe(true);
   });
@@ -425,9 +415,7 @@ describe("update DTOs can clear optional fields with null", () => {
     expect(
       ok(createApplicationSchema, {
         name: "sms",
-        targetType: "sip",
-        answerUrl: "PJSIP/2000",
-        callbackSecret: "sip-callback-secret-0123456789abcdef",
+        answerUrl: "https://example.com/answer",
         messageUrl: "https://example.com/sms",
         messageMethod: "GET",
       }),
@@ -437,30 +425,14 @@ describe("update DTOs can clear optional fields with null", () => {
     ).toBe(true);
   });
 
-  it("requires callbackSecret for every application", () => {
+  it("requires an Answer URL", () => {
+    expect(ok(createApplicationSchema, { name: "no-answer" })).toBe(false);
     expect(
       ok(createApplicationSchema, {
-        name: "sip",
-        targetType: "sip",
-        answerUrl: "PJSIP/2000",
-      }),
-    ).toBe(false);
-    expect(
-      ok(createApplicationSchema, {
-        name: "ws",
-        targetType: "websocket",
+        name: "ok",
         answerUrl: "https://example.com/answer",
-      }),
-    ).toBe(false);
-    expect(
-      ok(createApplicationSchema, {
-        name: "ws",
-        targetType: "websocket",
-        answerUrl: "https://example.com/answer",
-        callbackSecret: "ws-callback-secret-0123456789abcdef",
       }),
     ).toBe(true);
-    expect(ok(updateApplicationSchema, { callbackSecret: null })).toBe(false);
   });
 
   it("outbound SMS requires applicationId", () => {
@@ -490,7 +462,7 @@ describe("SMS callback params", () => {
     toNumber: "+15552222222",
   };
 
-  it("inbound carries Plivo names plus Text", () => {
+  it("inbound carries callback names plus Text", () => {
     expect(
       messageCallback(
         { ...base, direction: "inbound", status: "received", body: "hi" },
@@ -508,7 +480,7 @@ describe("SMS callback params", () => {
     });
   });
 
-  it("outbound status uses the Plivo Status and Units", () => {
+  it("outbound status uses Status and Units", () => {
     expect(
       messageCallback(
         { ...base, direction: "outbound", status: "queued", parts: 2 },
@@ -591,10 +563,9 @@ describe("V3 callback signature", () => {
   });
 });
 
-describe("callback URL and secret validation", () => {
+describe("callback URL validation", () => {
   const base = {
     name: "voice-app",
-    targetType: "websocket" as const,
     answerUrl: "https://app.example.com/answer",
   };
 
@@ -605,33 +576,13 @@ describe("callback URL and secret validation", () => {
       ).toBe(false);
   });
 
-  it("caps callbackSecret at 128 characters (encrypted value must fit varchar(256))", () => {
+  it("rejects a malformed fallback Answer URL", () => {
     expect(
       createApplicationSchema.safeParse({
         ...base,
-        callbackSecret: "a".repeat(128),
-      }).success,
-    ).toBe(true);
-    expect(
-      createApplicationSchema.safeParse({
-        ...base,
-        callbackSecret: "a".repeat(129),
+        fallbackAnswerUrl: "https://[",
       }).success,
     ).toBe(false);
-    expect(
-      updateApplicationSchema.safeParse({ callbackSecret: "a".repeat(129) })
-        .success,
-    ).toBe(false);
-  });
-
-  it("validates extraHeaders on PATCH as well as create", () => {
-    expect(
-      updateApplicationSchema.safeParse({ extraHeaders: "bad key=1" }).success,
-    ).toBe(false);
-    expect(
-      updateApplicationSchema.safeParse({ extraHeaders: "tenant=acme" })
-        .success,
-    ).toBe(true);
   });
 });
 
@@ -656,154 +607,6 @@ describe("root endpoint", () => {
       health: "/health",
       api: "/v1",
     });
-  });
-});
-
-describe("WebhooksService outbox", () => {
-  const add = vi.fn<(tx: Transaction, message: unknown) => Promise<void>>(
-    async () => undefined,
-  );
-  const notify = vi.fn();
-  const post = vi.fn();
-  const outbox = { add, notify } as unknown as Outbox<Transaction>;
-  const http = { post } as unknown as HttpClient;
-  const config = {
-    getOrThrow: (key: string) => {
-      switch (key) {
-        case "webhookSecret":
-          return "test-webhook-secret";
-        case "security.allowedHosts":
-          return ["127.0.0.1"];
-        case "security.allowInsecureWs":
-          return true;
-        default:
-          throw new Error(`unexpected config key ${key}`);
-      }
-    },
-  } as unknown as ConfigService<AppConfig, true>;
-  const service = new WebhooksService(outbox, http, config);
-  const tx = {} as Transaction;
-  const payload: WebhookPayload = {
-    url: "http://127.0.0.1:9/hook",
-    event: "call.completed",
-    at: "2026-01-01T00:00:00.000Z",
-    data: { uuid: "call-1" },
-  };
-  const ctx = {
-    message: { id: "msg-1" },
-    signal: new AbortController().signal,
-  } as unknown as OutboxHandlerContext;
-
-  beforeEach(() => {
-    add.mockClear();
-    notify.mockClear();
-    post.mockReset();
-  });
-
-  it("queues the event in the caller's transaction", async () => {
-    await service.enqueue(
-      tx,
-      payload.url,
-      payload.event,
-      payload.data,
-      "call-1",
-    );
-    expect(add).toHaveBeenCalledWith(
-      tx,
-      expect.objectContaining({
-        topic: "webhook",
-        key: "call-1",
-        payload: expect.objectContaining({
-          url: payload.url,
-          event: payload.event,
-          data: payload.data,
-          at: expect.any(String),
-        }),
-      }),
-    );
-  });
-
-  it("does nothing without a URL", async () => {
-    await service.enqueue(tx, null, payload.event, payload.data);
-    expect(add).not.toHaveBeenCalled();
-  });
-
-  it("signs the raw body and reuses the outbox id", async () => {
-    post.mockResolvedValue({ ok: true, status: 200, data: new Response() });
-    await service.deliver(payload, ctx);
-
-    const [url, options] = post.mock.calls[0];
-    expect(url).toBe(payload.url);
-    const headers = options.headers as Record<string, string>;
-    expect(headers["X-GSM2SIP-Event"]).toBe(payload.event);
-    expect(headers["X-GSM2SIP-Event-Id"]).toBe("msg-1");
-    const body = options.body as string;
-    expect(JSON.parse(body)).toEqual({
-      id: "msg-1",
-      event: payload.event,
-      at: payload.at,
-      data: payload.data,
-    });
-    expect(headers["X-GSM2SIP-Signature"]).toBe(
-      createHmac("sha256", "test-webhook-secret").update(body).digest("hex"),
-    );
-    expect(options.signal).toBe(ctx.signal);
-  });
-
-  it("dead-letters a permanent 4xx instead of retrying", async () => {
-    post.mockResolvedValue({ ok: false, status: 404, data: new Response() });
-    await expect(service.deliver(payload, ctx)).rejects.toBeInstanceOf(
-      NonRetryableMessageError,
-    );
-  });
-
-  it("throws a retryable error for a 5xx", async () => {
-    post.mockResolvedValue({ ok: false, status: 500, data: new Response() });
-    await expect(service.deliver(payload, ctx)).rejects.toThrow("HTTP 500");
-  });
-
-  it("refuses a malformed URL without calling the client", async () => {
-    await expect(
-      service.deliver({ ...payload, url: "ftp://example.com/hook" }, ctx),
-    ).rejects.toBeInstanceOf(NonRetryableMessageError);
-    expect(post).not.toHaveBeenCalled();
-  });
-});
-
-describe("OutboxRetentionService", () => {
-  const prune = vi.fn(async () => 2);
-  const purge = vi.fn(async () => 3);
-  const config = (inboxDays: number, deadDays: number) =>
-    ({
-      getOrThrow: (key: string) =>
-        key === "retention.outboxInboxDays" ? inboxDays : deadDays,
-    }) as unknown as ConfigService<AppConfig, true>;
-
-  beforeEach(() => {
-    prune.mockClear();
-    purge.mockClear();
-  });
-
-  it("prunes inbox records and dead letters with the configured windows", async () => {
-    const service = new OutboxRetentionService(
-      { prune } as unknown as OutboxInbox,
-      { purge } as unknown as OutboxDeadLetters,
-      config(30, 14),
-    );
-    await service.purge();
-    expect(purge).toHaveBeenCalledWith({ failedBefore: expect.any(Date) });
-    expect(prune).toHaveBeenCalledWith("30d");
-  });
-
-  it("keeps both when the window is 0", async () => {
-    const service = new OutboxRetentionService(
-      { prune } as unknown as OutboxInbox,
-      { purge } as unknown as OutboxDeadLetters,
-      config(0, 0),
-    );
-    await service.purge();
-    expect(purge).not.toHaveBeenCalled();
-    expect(prune).not.toHaveBeenCalled();
   });
 });
 
@@ -856,7 +659,6 @@ describe("shutdown drain", () => {
       sessions,
       {} as never,
       {} as never,
-      {} as never,
     );
     const finalize = vi
       .spyOn(life, "safeFinalize")
@@ -878,7 +680,6 @@ describe("shutdown drain", () => {
       sessions,
       {} as never,
       {} as never,
-      {} as never,
     );
     const s = session("22222222-2222-4222-8222-222222222222");
     await expect(life.markAnswered(s)).rejects.toThrow("db down");
@@ -893,6 +694,8 @@ describe("callbacks without a secret", () => {
         return "test-credential-key-0123456789abcdef";
       if (key === "security.allowedHosts") return ["127.0.0.1"];
       if (key === "security.allowInsecureWs") return true;
+      if (key === "security.callbackSecret")
+        return "test-callback-secret-0123456789abcdef";
       throw new Error(`unexpected config ${key}`);
     },
   } as unknown as ConfigService<AppConfig, true>;
@@ -909,7 +712,7 @@ describe("callbacks without a secret", () => {
         };
       },
     } as unknown as HttpClient;
-    const svc = new CallbacksService(http, config, new CallbackSigner(config));
+    const svc = new CallbacksService(http, config, new CallbackSigner());
     svc.notify(
       null,
       { url: "http://127.0.0.1:9/hook?x=1", method: "GET" },
@@ -921,6 +724,127 @@ describe("callbacks without a secret", () => {
     expect(seen[0]).toMatchObject({
       url: "http://127.0.0.1:9/hook?x=1&A=1&B=2",
       method: "GET",
+    });
+  });
+});
+
+describe("CallCallbacksService", () => {
+  it("sends HangupCauseCode and HangupSource on the hangup callback", () => {
+    const seen: Array<{
+      target: unknown;
+      params: Record<string, unknown>;
+      event: string;
+    }> = [];
+    const callbacks = {
+      base: (
+        call: {
+          callUuid: string;
+          fromNumber: string;
+          toNumber: string;
+          direction: string;
+          callStatus: string;
+        },
+        event: string,
+      ) => ({
+        From: call.fromNumber,
+        To: call.toNumber,
+        RequestUUID: call.callUuid,
+        CallUUID: call.callUuid,
+        Direction: call.direction,
+        Event: event,
+        CallStatus: call.callStatus,
+      }),
+      notify: (
+        _secret: unknown,
+        target: unknown,
+        params: Record<string, unknown>,
+        event: string,
+      ) => {
+        seen.push({ target, params, event });
+      },
+    };
+    const service = new CallCallbacksService(callbacks as never);
+    const session = {
+      media: {
+        callbackSecret: "secret",
+        ringUrl: null,
+        ringMethod: "POST",
+        hangupUrl: "https://example.com/hangup",
+        hangupMethod: "POST",
+      },
+    } as never;
+    const call = {
+      uuid: "call-1",
+      fromNumber: "+15551234567",
+      toNumber: "+15557654321",
+      direction: "outbound",
+      status: "completed",
+      startedAt: new Date("2026-01-01T12:00:00Z"),
+      answeredAt: new Date("2026-01-01T12:00:10Z"),
+      endedAt: new Date("2026-01-01T12:00:57Z"),
+      hangupCause: 16,
+      hangupSource: "gsm",
+    } as never;
+
+    service.hangup(session, call);
+
+    expect(seen[0]?.params).toMatchObject({
+      HangupCauseCode: 16,
+      HangupCauseName: "NORMAL_CLEARING",
+      HangupSource: "Callee",
+      Duration: 47,
+      BillDuration: 47,
+      AnswerTime: "2026-01-01 12:00:10",
+      EndTime: "2026-01-01 12:00:57",
+    });
+  });
+
+  it("sends Duration 0 for an unanswered call", () => {
+    const seen: Array<{ params: Record<string, unknown> }> = [];
+    const callbacks = {
+      base: (call: { callStatus: string }, event: string) => ({
+        Event: event,
+        CallStatus: call.callStatus,
+      }),
+      notify: (
+        _secret: unknown,
+        _target: unknown,
+        params: Record<string, unknown>,
+      ) => {
+        seen.push({ params });
+      },
+    };
+    const service = new CallCallbacksService(callbacks as never);
+    const session = {
+      media: {
+        callbackSecret: "secret",
+        ringUrl: null,
+        ringMethod: "POST",
+        hangupUrl: "https://example.com/hangup",
+        hangupMethod: "POST",
+      },
+    } as never;
+    const call = {
+      uuid: "call-1",
+      fromNumber: "+15551234567",
+      toNumber: "+15557654321",
+      direction: "outbound",
+      status: "no-answer",
+      startedAt: new Date("2026-01-01T12:00:00Z"),
+      answeredAt: null,
+      endedAt: new Date("2026-01-01T12:00:45Z"),
+      hangupCause: 19,
+      hangupSource: "timeout",
+    } as never;
+
+    service.hangup(session, call);
+
+    expect(seen[0]?.params).toMatchObject({
+      Duration: 0,
+      BillDuration: 0,
+      HangupCauseCode: 19,
+      HangupCauseName: "NO_ANSWER",
+      HangupSource: "GSM2SIP",
     });
   });
 });

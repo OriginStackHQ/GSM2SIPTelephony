@@ -26,7 +26,7 @@ export const CALL_STATUSES = [
   "busy",
   "no-answer",
   "failed",
-  "cancelled",
+  "canceled",
 ] as const;
 
 export type CallStatus = (typeof CALL_STATUSES)[number];

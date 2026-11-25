@@ -23,6 +23,7 @@ import type {
   StasisStartEvent,
 } from "../ari/ari.types.js";
 import { CallLifecycleService, WATCHDOG_MS } from "./call-lifecycle.service.js";
+import { CallMediaFactory } from "./call-media.js";
 import { CallOriginationService } from "./call-origination.service.js";
 import { CallSession, CallSessions } from "./call-sessions.js";
 import { normalizeEndpoint } from "./dial-string.js";
@@ -45,6 +46,7 @@ export class CallEventsService {
     private readonly sessions: CallSessions,
     private readonly life: CallLifecycleService,
     private readonly origination: CallOriginationService,
+    private readonly mediaFactory: CallMediaFactory,
   ) {}
 
   @OnEvent("ari.StasisStart")
@@ -168,22 +170,19 @@ export class CallEventsService {
       direction: "inbound",
       gsmChannelId,
       appChannelId: `app-${callUuid}`,
-      application: app,
+      media: this.mediaFactory.fromApplication(app),
       gateway,
       fromNumber: from,
       toNumber: to,
       answered: false,
       ended: false,
-      extraHeaders: app.extraHeaders,
+      extraHeaders: null,
     };
     try {
-      await this.db.transaction(async (tx) => {
-        const [call] = await tx
-          .insert(calls)
-          .values({ ...base, status: "ringing" })
-          .returning();
-        await this.life.enqueueRecorded(tx, session, "call.initiated", call);
-      });
+      await this.db
+        .insert(calls)
+        .values({ ...base, status: "ringing" })
+        .returning();
     } catch (e) {
       if (isUniqueViolation(e)) {
         // calls_one_live_per_number: the number is already on a call; 486 BUSY.
@@ -263,7 +262,7 @@ export class CallEventsService {
       if (s.ended) await this.ari.hangup(s.appChannelId, 16);
     } catch (e) {
       this.log.error(
-        `application leg refused for ${s.application.name}: ${(e as Error).message}`,
+        `application leg refused for ${s.media.name}: ${(e as Error).message}`,
       );
       await this.life.safeFinalize(s, {
         cause: 38,
@@ -326,7 +325,7 @@ export class CallEventsService {
       return;
     }
 
-    s.application = pending.application;
+    s.media = pending.media;
     s.extraHeaders = pending.extraHeaders;
     s.pendingTransfer = undefined;
     this.sessions.unbind(previous); // retire first so its ChannelDestroyed doesn't end the call
@@ -339,15 +338,13 @@ export class CallEventsService {
     try {
       await this.db
         .update(calls)
-        .set({ applicationId: s.application.id })
+        .set({ applicationId: s.media.id })
         .where(eq(calls.uuid, callUuid));
     } catch (e) {
       this.log.error(
-        `call ${callUuid}: could not record transfer to ${s.application.name}: ${(e as Error).message}`,
+        `call ${callUuid}: could not record transfer to ${s.media.name}: ${(e as Error).message}`,
       );
     }
-    this.log.log(
-      `call ${callUuid} transferred to application ${s.application.name}`,
-    );
+    this.log.log(`call ${callUuid} transferred to application ${s.media.name}`);
   }
 }

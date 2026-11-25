@@ -28,7 +28,7 @@ const GRANT_TTL_MS = 12 * 60 * 60 * 1000;
 
 export interface CreateGrantInput {
   callUuid: string;
-  applicationId: string;
+  applicationId: string | null;
   codec: "ulaw";
   uri: string;
   extraHeaders?: string | null;

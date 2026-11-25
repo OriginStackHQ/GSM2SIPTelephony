@@ -16,7 +16,17 @@ export interface CallbackMessage {
   error?: string | null;
 }
 
-/** Our event names map to Plivo's outbound `Status` values (`sent` included). */
+/** Events that trigger a `messageUrl` callback. */
+export type MessageEvent =
+  | "message.initiated"
+  | "message.sent"
+  | "message.submitted"
+  | "message.delivered"
+  | "message.undelivered"
+  | "message.failed"
+  | "message.received";
+
+/** Our event names map to the outbound `Status` values (`sent` included). */
 const MESSAGE_STATUS: Record<string, string> = {
   "message.initiated": "queued",
   "message.sent": "sent",
@@ -30,7 +40,7 @@ const MESSAGE_STATUS: Record<string, string> = {
 /** Inbound SMS carries `Text`; outbound status reports carry `Units`. */
 export function messageCallback(
   message: CallbackMessage,
-  event: string,
+  event: MessageEvent,
 ): CallbackParams {
   const outbound = message.direction === "outbound";
   return {

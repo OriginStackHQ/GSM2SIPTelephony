@@ -25,7 +25,8 @@ export const envSchema = z
       ),
 
     API_KEY: z.string().min(16),
-    WEBHOOK_SECRET: z.string().min(16),
+    /** V3 secret used to sign outbound answer/ring/hangup callbacks. */
+    CALLBACK_SECRET: z.string().min(32),
 
     ARI_URL: z.url().default("http://localhost:8088"),
     ARI_USER: z.string().default("control"),
@@ -36,14 +37,6 @@ export const envSchema = z
 
     CALL_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
     MESSAGE_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
-    /** Outbox consumer inbox records; keep longer than any redelivery or requeue. */
-    OUTBOX_INBOX_RETENTION_DAYS: z.coerce.number().int().min(0).default(30),
-    /** Dead-lettered webhook events; 0 keeps them forever. */
-    OUTBOX_DEAD_LETTER_RETENTION_DAYS: z.coerce
-      .number()
-      .int()
-      .min(0)
-      .default(14),
 
     /** AES-256-GCM key for Answer-URL secrets; base64 or any 32+ char string. */
     WS_CREDENTIAL_KEY: z.string().min(32),

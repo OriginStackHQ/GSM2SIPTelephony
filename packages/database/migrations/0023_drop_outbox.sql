@@ -1,0 +1,1 @@
+DROP SCHEMA IF EXISTS "nest_outbox" CASCADE;

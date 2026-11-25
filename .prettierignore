@@ -1,0 +1,13 @@
+# Dependencies, build output and caches.
+node_modules/
+dist/
+coverage/
+.turbo/
+*.tsbuildinfo
+
+# Python virtualenv for the example bot.
+.venv/
+
+# Generated files: pnpm lockfile and drizzle-kit snapshots.
+pnpm-lock.yaml
+packages/database/migrations/meta/

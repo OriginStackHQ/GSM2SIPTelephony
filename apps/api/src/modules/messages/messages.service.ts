@@ -29,12 +29,8 @@ import { ApplicationsService } from "../applications/applications.service.js";
 import { AriClient } from "../ari/ari.client.js";
 import { CallbacksService } from "../callbacks/callbacks.service.js";
 import { findNumberWithGateway } from "../numbers/number-lookup.js";
-import {
-  WebhooksService,
-  type WebhookEvent,
-} from "../webhooks/webhooks.service.js";
 import { SendMessageDto } from "./dto/messages.dto.js";
-import { messageCallback } from "./message-callback.js";
+import { messageCallback, type MessageEvent } from "./message-callback.js";
 import { measureSms } from "./sms-measure.js";
 import { AppConfig } from "../../config/configuration.js";
 
@@ -46,7 +42,6 @@ export class MessagesService {
     @InjectDrizzle() private readonly db: Database,
     private readonly apps: ApplicationsService,
     private readonly ari: AriClient,
-    private readonly webhooks: WebhooksService,
     private readonly callbacks: CallbacksService,
     config: ConfigService<AppConfig, true>,
   ) {
@@ -74,34 +69,23 @@ export class MessagesService {
     const uuid = randomUUID();
     // ARI's sendMessage is 202 with a null body, so the gateway's 202
     // X-SMS-Parts/X-SMS-Encoding never reach us. Measure locally with the same
-    // rules Android uses, and store it before the first webhook fires.
+    // rules Android uses, and store it before the first callback fires.
     const measure = measureSms(dto.text);
-    const created = await this.db.transaction(async (tx) => {
-      const [row] = await tx
-        .insert(messages)
-        .values({
-          uuid,
-          direction: "outbound",
-          fromNumber: dto.fromNumber,
-          toNumber: dto.toNumber,
-          body: dto.text,
-          status: "queued",
-          parts: measure.parts,
-          encoding: measure.encoding,
-          gatewayId: num.gatewayId,
-          applicationId: dto.applicationId,
-        })
-        .returning();
-      await this.webhooks.enqueue(
-        tx,
-        app.webhookUrl,
-        "message.initiated",
-        row,
+    const [created] = await this.db
+      .insert(messages)
+      .values({
         uuid,
-      );
-      return row;
-    });
-    this.webhooks.notify();
+        direction: "outbound",
+        fromNumber: dto.fromNumber,
+        toNumber: dto.toNumber,
+        body: dto.text,
+        status: "queued",
+        parts: measure.parts,
+        encoding: measure.encoding,
+        gatewayId: num.gatewayId,
+        applicationId: dto.applicationId,
+      })
+      .returning();
     this.notifyCallback(app, created, "message.initiated");
 
     try {
@@ -116,27 +100,15 @@ export class MessagesService {
         },
       });
     } catch (e) {
-      const failed = await this.db.transaction(async (tx) => {
-        const [row] = await tx
-          .update(messages)
-          .set({
-            status: "failed",
-            error: (e as Error).message.slice(0, 500),
-            updatedAt: new Date(),
-          })
-          .where(eq(messages.uuid, uuid))
-          .returning();
-        if (row)
-          await this.webhooks.enqueue(
-            tx,
-            app.webhookUrl,
-            "message.failed",
-            row,
-            uuid,
-          );
-        return row;
-      });
-      this.webhooks.notify();
+      const [failed] = await this.db
+        .update(messages)
+        .set({
+          status: "failed",
+          error: (e as Error).message.slice(0, 500),
+          updatedAt: new Date(),
+        })
+        .where(eq(messages.uuid, uuid))
+        .returning();
       if (failed) this.notifyCallback(app, failed, "message.failed");
       throw new BadGatewayException(
         `could not hand message to Asterisk: ${(e as Error).message}`,
@@ -144,29 +116,13 @@ export class MessagesService {
     }
 
     // A fast delivery report may already have advanced the row. Only emit
-    // message.sent while it is still queued, and lock the row so the report
-    // cannot commit ahead of this event (the outbox orders per key by commit).
-    const sent = await this.db.transaction(async (tx) => {
-      const [row] = await tx
-        .select()
-        .from(messages)
-        .where(and(eq(messages.uuid, uuid), eq(messages.status, "queued")))
-        .for("update")
-        .limit(1);
-      if (!row) return null;
-      await this.webhooks.enqueue(
-        tx,
-        app.webhookUrl,
-        "message.sent",
-        row,
-        uuid,
-      );
-      return row;
-    });
-    if (sent) {
-      this.webhooks.notify();
-      this.notifyCallback(app, sent, "message.sent");
-    }
+    // message.sent while it is still queued.
+    const [sent] = await this.db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.uuid, uuid), eq(messages.status, "queued")))
+      .limit(1);
+    if (sent) this.notifyCallback(app, sent, "message.sent");
     return this.get(uuid);
   }
 
@@ -205,17 +161,8 @@ export class MessagesService {
     };
   }
 
-  /** Wake the outbox relay after the caller's transaction commits. */
-  notifyWebhooks() {
-    this.webhooks.notify();
-  }
-
-  /** Queue the durable JSON webhook in the caller's transaction. */
-  async enqueue(
-    tx: Transaction,
-    m: Message,
-    event: WebhookEvent,
-  ): Promise<Application | null> {
+  /** Load the message's application (for `messageUrl` callbacks) in the caller's transaction. */
+  async appFor(tx: Transaction, m: Message): Promise<Application | null> {
     if (!m.applicationId) return null;
     // Read through the caller's transaction, not the shared pool.
     const [app] = await tx
@@ -223,15 +170,14 @@ export class MessagesService {
       .from(applications)
       .where(eq(applications.id, m.applicationId))
       .limit(1);
-    await this.webhooks.enqueue(tx, app?.webhookUrl, event, m, m.uuid);
     return app ?? null;
   }
 
-  /** Form/query callbacks stay fire-and-forget; only the JSON webhook is durable. */
-  notifyCallback(app: Application | null, m: Message, event: WebhookEvent) {
+  /** Form/query callbacks to the application's `messageUrl`. */
+  notifyCallback(app: Application | null, m: Message, event: MessageEvent) {
     if (!app?.messageUrl) return;
     this.callbacks.notify(
-      app,
+      this.callbacks.secret(),
       { url: app.messageUrl, method: app.messageMethod },
       messageCallback(
         {

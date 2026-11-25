@@ -120,6 +120,55 @@
       "when": 1796449200000,
       "tag": "0016_media_grant_codec_ulaw",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796535600000,
+      "tag": "0017_canceled_status",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796622000000,
+      "tag": "0018_media_grant_application_nullable",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796708400000,
+      "tag": "0019_application_callback_defaults",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796794800000,
+      "tag": "0020_flowery_mole_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796881200000,
+      "tag": "0021_fancy_molly_hayes",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796967600000,
+      "tag": "0022_drop_application_webhook_url",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797054000000,
+      "tag": "0023_drop_outbox",
+      "breakpoints": true
     }
   ]
 }

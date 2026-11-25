@@ -56,7 +56,7 @@ export class Relay {
     this.attachAsterisk(asterisk, early);
     this.target.on("open", () => {
       log(`target connected for call ${grant.callId}`);
-      // Plivo expects `start` before any `media` or status callback.
+      // The bot expects `start` before any `media` or status callback.
       this.sendStart();
       this.flushToTarget();
       void this.status("started");
@@ -130,11 +130,7 @@ export class Relay {
       // A normal close (1000/1001) means the call leg ended (caller hung up or
       // the API finalized the call). Close the bot WebSocket now. An abnormal
       // close keeps the reattach window for a transient Asterisk reconnect.
-      if (
-        !this.grant.keepCallAlive ||
-        code === 1000 ||
-        code === 1001
-      ) {
+      if (!this.grant.keepCallAlive || code === 1000 || code === 1001) {
         this.target.close(1000, "asterisk closed");
       } else if (!this.targetClosed) {
         this.reattachTimer = setTimeout(() => {

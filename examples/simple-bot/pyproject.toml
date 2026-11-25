@@ -1,7 +1,7 @@
 [project]
 name = "simple-bot"
 version = "0.1.0"
-description = "Plivo Answer URL test bot for the GSM2SIPTelephony stack"
+description = "Answer URL test bot for the GSM2SIPTelephony stack"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

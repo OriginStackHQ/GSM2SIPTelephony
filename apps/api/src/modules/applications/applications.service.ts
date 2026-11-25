@@ -8,10 +8,6 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { clampLimit } from "../../common/utils/pagination.js";
 import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
 import {
-  deriveKey,
-  encryptSecret,
-} from "../../common/utils/secret-box.js";
-import {
   InjectDrizzle,
   type Database,
 } from "../../database/database.module.js";
@@ -25,33 +21,18 @@ import {
   type RouteDirection,
 } from "@gsm2sip-telephony/database";
 import { AppConfig } from "../../config/configuration.js";
-import { normalizeExtraHeaders } from "../calls/extra-headers.js";
 import {
   AddRouteDto,
   CreateApplicationDto,
-  setUrlPolicy,
   UpdateApplicationDto,
 } from "./dto/applications.dto.js";
-import { canonicalContentType, contentTypeProblem } from "./content-type.js";
-import { answerUrlProblem } from "./answer-url.js";
+import { answerUrlProblem, setUrlPolicy } from "./answer-url.js";
 
-/** API view: never leaks the encrypted secret; the flag says whether one is set. */
-export type PublicApplication = Omit<Application, "callbackSecret"> & {
-  hasCallbackSecret: boolean;
-  /** Returned only by `create`, once, so the operator can sign requests. */
-  callbackSecret?: string;
-};
+/** API view: the application row is already secret-free. */
+export type PublicApplication = Application;
 
-export function toPublicApplication(
-  app: Application,
-  revealedSecret?: string,
-): PublicApplication {
-  const { callbackSecret, ...rest } = app;
-  return {
-    ...rest,
-    hasCallbackSecret: Boolean(callbackSecret),
-    ...(revealedSecret ? { callbackSecret: revealedSecret } : {}),
-  };
+export function toPublicApplication(app: Application): PublicApplication {
+  return app;
 }
 
 /** PATCH semantics: only `undefined` falls back; `null` is an explicit value. */
@@ -62,29 +43,24 @@ const pick = <T>(
 ): T => (next !== undefined ? map(next) : current);
 
 type CallbackField =
-  | "statusCallbackUrl"
-  | "statusCallbackMethod"
-  | "ringUrl"
-  | "ringMethod"
+  | "fallbackAnswerUrl"
+  | "fallbackMethod"
   | "hangupUrl"
   | "hangupMethod"
   | "messageUrl"
-  | "messageMethod"
-  | "webhookUrl";
+  | "messageMethod";
 
 function callbackValues(
   dto: CreateApplicationDto,
 ): Pick<NewApplication, CallbackField> {
   return {
-    statusCallbackUrl: dto.statusCallbackUrl ?? null,
-    statusCallbackMethod: dto.statusCallbackMethod ?? "POST",
-    ringUrl: dto.ringUrl ?? null,
-    ringMethod: dto.ringMethod ?? "POST",
-    hangupUrl: dto.hangupUrl ?? null,
+    fallbackAnswerUrl: dto.fallbackAnswerUrl ?? null,
+    fallbackMethod: dto.fallbackMethod ?? "POST",
+    // The hangup URL defaults to the answer URL.
+    hangupUrl: dto.hangupUrl ?? dto.answerUrl,
     hangupMethod: dto.hangupMethod ?? "POST",
     messageUrl: dto.messageUrl ?? null,
     messageMethod: dto.messageMethod ?? "POST",
-    webhookUrl: dto.webhookUrl ?? null,
   };
 }
 
@@ -92,32 +68,25 @@ function callbackPatch(
   dto: UpdateApplicationDto,
 ): Partial<Pick<NewApplication, CallbackField>> {
   const patch: Partial<Pick<NewApplication, CallbackField>> = {};
-  if (dto.statusCallbackUrl !== undefined)
-    patch.statusCallbackUrl = dto.statusCallbackUrl;
-  if (dto.statusCallbackMethod !== undefined)
-    patch.statusCallbackMethod = dto.statusCallbackMethod;
-  if (dto.ringUrl !== undefined) patch.ringUrl = dto.ringUrl;
-  if (dto.ringMethod !== undefined) patch.ringMethod = dto.ringMethod;
+  if (dto.fallbackAnswerUrl !== undefined)
+    patch.fallbackAnswerUrl = dto.fallbackAnswerUrl;
+  if (dto.fallbackMethod !== undefined)
+    patch.fallbackMethod = dto.fallbackMethod;
   if (dto.hangupUrl !== undefined) patch.hangupUrl = dto.hangupUrl;
   if (dto.hangupMethod !== undefined) patch.hangupMethod = dto.hangupMethod;
   if (dto.messageUrl !== undefined) patch.messageUrl = dto.messageUrl;
   if (dto.messageMethod !== undefined) patch.messageMethod = dto.messageMethod;
-  if (dto.webhookUrl !== undefined) patch.webhookUrl = dto.webhookUrl;
   return patch;
 }
 
 @Injectable()
 export class ApplicationsService {
-  private readonly key: Buffer;
   private readonly allowInsecureWs: boolean;
 
   constructor(
     @InjectDrizzle() private readonly db: Database,
     config: ConfigService<AppConfig, true>,
   ) {
-    this.key = deriveKey(
-      config.getOrThrow("security.credentialKey", { infer: true }),
-    );
     this.allowInsecureWs = config.getOrThrow("security.allowInsecureWs", {
       infer: true,
     });
@@ -125,35 +94,22 @@ export class ApplicationsService {
   }
 
   async create(dto: CreateApplicationDto): Promise<PublicApplication> {
-    const isWebsocket = dto.targetType === "websocket";
-    const uriProblem = answerUrlProblem(dto.targetType, dto.answerUrl, {
+    const uriProblem = answerUrlProblem(dto.answerUrl, {
       allowInsecure: this.allowInsecureWs,
     });
     if (uriProblem) throw new BadRequestException(uriProblem);
-    if (!isWebsocket && dto.contentType !== undefined)
-      throw new BadRequestException(
-        "contentType is only for websocket applications",
-      );
-    const secret = dto.callbackSecret;
     try {
       const [app] = await this.db
         .insert(applications)
         .values({
           name: dto.name,
-          targetType: dto.targetType,
           answerUrl: dto.answerUrl,
           answerMethod: dto.answerMethod ?? "POST",
-          callbackSecret: encryptSecret(secret, this.key),
-          contentType: isWebsocket
-            ? canonicalContentType(dto.contentType)
-            : null,
-          bidirectional: dto.bidirectional ?? false,
-          keepCallAlive: dto.keepCallAlive ?? false,
           ...callbackValues(dto),
-          extraHeaders: normalizeExtraHeaders(dto.extraHeaders),
+          enabled: dto.enabled ?? true,
         })
         .returning();
-      return toPublicApplication(app, isWebsocket ? secret : undefined);
+      return toPublicApplication(app);
     } catch (e) {
       rethrowUniqueViolation(e, "application name already exists");
     }
@@ -165,10 +121,10 @@ export class ApplicationsService {
       .from(applications)
       .orderBy(asc(applications.createdAt))
       .limit(clampLimit(limit));
-    return rows.map((a) => toPublicApplication(a));
+    return rows.map(toPublicApplication);
   }
 
-  /** Internal full row (encrypted secrets included) for call resolution. */
+  /** Internal full row for call resolution. */
   async getEntity(id: string): Promise<Application> {
     const [app] = await this.db
       .select()
@@ -193,51 +149,15 @@ export class ApplicationsService {
       ...callbackPatch(dto),
     };
 
-    const targetType = app.targetType;
     const answerUrl = pick(dto.answerUrl, app.answerUrl);
-    const contentType = pick(dto.contentType, app.contentType);
-    const extraHeaders = pick(
-      dto.extraHeaders,
-      app.extraHeaders,
-      normalizeExtraHeaders,
-    );
-
-    if (
-      targetType === "sip" &&
-      dto.contentType !== undefined &&
-      dto.contentType !== null
-    )
-      throw new BadRequestException(
-        "contentType is only for websocket applications",
-      );
-
-    // callbackSecret may be rotated but never cleared (the DTO rejects null).
-    // An app without one can still be updated; its callbacks stay unsigned
-    // until a secret is supplied.
-
-    const uriProblem = answerUrlProblem(targetType, answerUrl, {
+    const uriProblem = answerUrlProblem(answerUrl, {
       allowInsecure: this.allowInsecureWs,
     });
     if (uriProblem) throw new BadRequestException(uriProblem);
-    if (targetType === "websocket") {
-      const ct = contentTypeProblem(contentType);
-      if (ct) throw new BadRequestException(ct);
-    }
 
     if (dto.name !== undefined) patch.name = dto.name;
     if (dto.answerUrl !== undefined) patch.answerUrl = dto.answerUrl;
     if (dto.answerMethod !== undefined) patch.answerMethod = dto.answerMethod;
-    if (dto.callbackSecret !== undefined)
-      patch.callbackSecret = encryptSecret(dto.callbackSecret, this.key);
-    if (dto.contentType !== undefined)
-      patch.contentType = dto.contentType
-        ? canonicalContentType(dto.contentType)
-        : null;
-    if (dto.bidirectional !== undefined)
-      patch.bidirectional = dto.bidirectional;
-    if (dto.keepCallAlive !== undefined)
-      patch.keepCallAlive = dto.keepCallAlive;
-    if (dto.extraHeaders !== undefined) patch.extraHeaders = extraHeaders;
     if (dto.enabled !== undefined) patch.enabled = dto.enabled;
 
     try {

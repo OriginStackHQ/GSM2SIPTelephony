@@ -1,9 +1,5 @@
-import { Injectable, Logger } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
-import type { Application } from "@gsm2sip-telephony/database";
+import { Injectable } from "@nestjs/common";
 import { signV3 } from "@gsm2sip-telephony/callback-signature";
-import { AppConfig } from "../../config/configuration.js";
-import { decryptSecret, deriveKey } from "../../common/utils/secret-box.js";
 import type { CallbackMethod, CallbackParams } from "./callback-types.js";
 
 export interface SignedCallback {
@@ -11,36 +7,15 @@ export interface SignedCallback {
   headers: Record<string, string>;
 }
 
-/** Per-application callback secrets and V3 request signing. */
+/** V3 request signing with the platform callback secret. */
 @Injectable()
 export class CallbackSigner {
-  private readonly log = new Logger(CallbackSigner.name);
-  private readonly key: Buffer;
-
-  constructor(config: ConfigService<AppConfig, true>) {
-    this.key = deriveKey(
-      config.getOrThrow("security.credentialKey", { infer: true }),
-    );
-  }
-
-  /** Decrypted per-application callback secret. */
-  applicationSecret(app: Application | null): string | null {
-    if (!app?.callbackSecret) return null;
-    try {
-      return decryptSecret(app.callbackSecret, this.key);
-    } catch (e) {
-      this.log.warn(`callback signature skipped: ${(e as Error).message}`);
-      return null;
-    }
-  }
-
   sign(
-    app: Application | null,
+    secret: string | null,
     method: CallbackMethod,
     url: string,
     params: CallbackParams,
   ): SignedCallback {
-    const secret = this.applicationSecret(app);
     if (secret) {
       const signed = signV3({ method, url, params, secret });
       return { url: signed.url, headers: { ...signed.headers } };

@@ -67,12 +67,11 @@ export class MessageSweeperService implements OnApplicationBootstrap {
       for (const m of rows)
         out.push({
           message: m,
-          app: await this.messages.enqueue(tx, m, "message.failed"),
+          app: await this.messages.appFor(tx, m),
         });
       return out;
     });
     if (!stale.length) return;
-    this.messages.notifyWebhooks();
     for (const { message, app } of stale)
       this.messages.notifyCallback(app, message, "message.failed");
     this.log.warn(`marked ${stale.length} stale queued SMS as failed`);

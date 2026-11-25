@@ -1,4 +1,4 @@
-import type { Application, CallDirection } from "@gsm2sip-telephony/database";
+import type { CallDirection } from "@gsm2sip-telephony/database";
 
 export interface DialContext {
   callUuid: string;
@@ -15,7 +15,7 @@ export interface DialContext {
    * WebSocket query string.
    */
   extraHeaders?: string | null;
-  /** Opaque media grant the edge redeems; websocket targets only. */
+  /** Opaque media grant the edge redeems. */
   grantId?: string;
   /** websocket media codec (μ-law). */
   codec?: "ulaw";
@@ -34,16 +34,11 @@ export const encodeDialValue = (s: string) =>
   );
 
 /**
- * Dial string for the APPLICATION leg.
- *  - websocket: the stable `[edge]` section; the per-call URL travels in the
- *    grant, so Asterisk config never changes per application.
- *  - sip: the stored PJSIP dial string as-is.
+ * Dial string for the APPLICATION leg. Always the stable `[edge]` section; the
+ * per-call URL travels in the grant, so Asterisk config never changes per
+ * application. The Answer URL response decides the media.
  */
-export function buildAppDial(
-  app: Pick<Application, "targetType" | "answerUrl">,
-  ctx: DialContext,
-): string {
-  if (app.targetType === "sip") return app.answerUrl;
+export function buildAppDial(ctx: DialContext): string {
   const enc = encodeDialValue;
   if (!ctx.grantId || !ctx.codec)
     throw new Error("websocket dial requires a media grant and codec");
@@ -64,6 +59,5 @@ export const buildGsmDial = (toNumber: string, gatewayEndpoint: string) =>
   `PJSIP/${toNumber}@${gatewayEndpoint}`;
 
 /** Strip "PJSIP/" and any "-0000001a" channel suffix: "PJSIP/1001-0000001a" -> "1001". */
-export function normalizeEndpoint(raw: string): string {
-  return raw.replace(/^PJSIP\//, "").replace(/-[0-9a-f]{8}$/i, "");
-}
+export const normalizeEndpoint = (raw: string): string =>
+  raw.replace(/^PJSIP\//, "").replace(/-[0-9a-f]{8}$/i, "");

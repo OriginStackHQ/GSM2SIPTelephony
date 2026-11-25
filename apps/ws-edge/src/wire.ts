@@ -13,7 +13,8 @@ export const toWireHeaders = (
 
 export interface Grant {
   callId: string;
-  applicationId: string;
+  /** Application uuid for inbound/transfer; null for outbound. */
+  applicationId: string | null;
   uri: string;
   extraHeaders: string | null;
   contentType: string | null;
@@ -44,7 +45,8 @@ export function chunkAudio(audio: Buffer, frameSize: number): Buffer[] {
 export interface StartInput {
   callId: string;
   streamId: string;
-  accountId: string;
+  /** Application uuid for inbound/transfer; null for outbound. */
+  accountId: string | null;
   extraHeaders?: string;
 }
 
@@ -55,7 +57,8 @@ export function startEvent(input: StartInput) {
     start: {
       callId: input.callId,
       streamId: input.streamId,
-      accountId: input.accountId,
+      // The schema requires a string; outbound calls have no application.
+      accountId: input.accountId ?? "",
       tracks: ["inbound"],
       mediaFormat: mediaFormat(),
     },

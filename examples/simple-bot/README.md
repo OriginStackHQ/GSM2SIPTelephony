@@ -19,13 +19,13 @@ Copy-Item .env.example .env   # then fill in the keys
 
 `.env`:
 
-| Variable | Purpose |
-| --- | --- |
-| `OPENAI_API_KEY` | LLM key |
-| `OPENAI_BASE_URL` | Optional OpenAI-compatible base URL |
-| `OPENAI_MODEL` | LLM model (default `gpt-4o-mini`) |
-| `DEEPGRAM_API_KEY` | Deepgram key for Flux STT **and** TTS |
-| `DEEPGRAM_TTS_VOICE` | Flux voice (default `flux-cole-en`) |
+| Variable             | Purpose                               |
+| -------------------- | ------------------------------------- |
+| `OPENAI_API_KEY`     | LLM key                               |
+| `OPENAI_BASE_URL`    | Optional OpenAI-compatible base URL   |
+| `OPENAI_MODEL`       | LLM model (default `gpt-4o-mini`)     |
+| `DEEPGRAM_API_KEY`   | Deepgram key for Flux STT **and** TTS |
+| `DEEPGRAM_TTS_VOICE` | Flux voice (default `flux-cole-en`)   |
 
 ## Run
 
@@ -39,6 +39,7 @@ Endpoints:
   caller's `CallUUID`/`From`/`To`/`Direction`/`ExtraHeaders` in the WebSocket URL.
   The `answer_url` query wins over the form body, so the stack can send the
   per-call context in the query (Plivo-style).
+- `GET|POST /hangup` — Hangup URL; acknowledges the end-of-call callback.
 - `WS /ws` — Plivo media stream (the stack's `ws-edge` relays Asterisk audio here).
 - `GET /health` — liveness probe.
 
@@ -58,15 +59,17 @@ The stack dials the Answer URL from inside Docker, so use
 POST /v1/applications
 {
   "name": "simple-bot",
-  "targetType": "websocket",
   "answerUrl": "http://host.docker.internal:7860/answer",
-  "contentType": "audio/x-mulaw;rate=8000",
-  "bidirectional": true,
-  "keepCallAlive": true,
-  "statusCallbackUrl": "https://example.com/status",
-  "statusCallbackMethod": "POST"
+  "answerMethod": "POST",
+  "hangupUrl": "http://host.docker.internal:7860/hangup",
+  "hangupMethod": "POST"
 }
 ```
 
-`POST /v1/applications` returns the generated `callbackSecret` once; the API
-signs each Answer request with `X-GSM2SIP-Signature-V3` (this bot ignores it).
+The application is Plivo/Vobiz-shaped: the Answer URL response decides the
+media, so there is no `targetType`, `contentType`, `bidirectional`,
+`keepCallAlive`, or `statusCallbackUrl` on the application. `hangupUrl` is
+optional and defaults to `answerUrl`.
+
+Every callback is signed with the platform `CALLBACK_SECRET`
+(`X-GSM2SIP-Signature-V3`); this bot ignores the signature.

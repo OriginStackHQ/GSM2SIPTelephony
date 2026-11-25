@@ -144,8 +144,7 @@ export class FakeAri {
       return json(200, channel);
     }
 
-    const getChannel =
-      m === "GET" ? /^\/channels\/([^/]+)$/.exec(path) : null;
+    const getChannel = m === "GET" ? /^\/channels\/([^/]+)$/.exec(path) : null;
     if (getChannel) {
       const ch = this.channels.get(getChannel[1]);
       if (!ch) return notFound("Channel");

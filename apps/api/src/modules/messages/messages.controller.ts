@@ -40,7 +40,8 @@ export class MessagesController {
       new ParseEnumPipe(enumValues(MESSAGE_DIRECTIONS), { optional: true }),
     )
     direction: MessageDirection | undefined,
-    @Query("limit", new ParseIntPipe({ optional: true })) limit: number | undefined,
+    @Query("limit", new ParseIntPipe({ optional: true }))
+    limit: number | undefined,
     @Query("cursor") cursor: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ) {

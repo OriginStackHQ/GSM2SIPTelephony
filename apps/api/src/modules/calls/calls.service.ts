@@ -2,14 +2,13 @@ import {
   BadGatewayException,
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { randomUUID } from "crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   clampLimit,
   decodeCursor,
@@ -24,8 +23,8 @@ import { calls, type CallStatus } from "@gsm2sip-telephony/database";
 import { ApplicationsService } from "../applications/applications.service.js";
 import { AriClient } from "../ari/ari.client.js";
 import { findNumberWithGateway } from "../numbers/number-lookup.js";
-import { WebhooksService } from "../webhooks/webhooks.service.js";
 import { CallLifecycleService, WATCHDOG_MS } from "./call-lifecycle.service.js";
+import { CallMediaFactory } from "./call-media.js";
 import { CallOriginationService } from "./call-origination.service.js";
 import { CallSession, CallSessions } from "./call-sessions.js";
 import { buildGsmDial } from "./dial-string.js";
@@ -34,6 +33,7 @@ import { CreateCallDto, TransferCallDto } from "./dto/calls.dto.js";
 
 const RING_TIMEOUT_S = 45;
 const RING_WATCHDOG_MS = (RING_TIMEOUT_S + 5) * 1000;
+const LIVE_STATUSES: CallStatus[] = ["queued", "ringing", "in-progress"];
 
 @Injectable()
 export class CallsService {
@@ -46,7 +46,7 @@ export class CallsService {
     private readonly sessions: CallSessions,
     private readonly life: CallLifecycleService,
     private readonly origination: CallOriginationService,
-    private readonly webhooks: WebhooksService,
+    private readonly mediaFactory: CallMediaFactory,
   ) {}
 
   /**
@@ -58,62 +58,45 @@ export class CallsService {
     // moment, but a new call would be orphaned by the drain.
     if (this.sessions.isDraining())
       throw new ServiceUnavailableException("control API is shutting down");
-    const app = await this.apps.getEntity(dto.applicationId);
-    if (!app.enabled) throw new BadRequestException("application is disabled");
-
     const row = await findNumberWithGateway(this.db, dto.fromNumber);
     if (!row)
       throw new BadRequestException(`${dto.fromNumber} is not a known number`);
     const { number: num, gateway } = row;
     if (!num.enabled || !gateway.enabled)
       throw new ConflictException("number or its gateway is disabled");
-    if (!(await this.apps.canUseForOutbound(app.id, num)))
-      throw new ForbiddenException(
-        "application is not authorised to place calls from this number",
-      );
 
+    const media = this.mediaFactory.fromOutbound(dto);
     const callUuid = randomUUID();
     await this.db
-      .transaction(async (tx) => {
-        const [row] = await tx
-          .insert(calls)
-          .values({
-            uuid: callUuid,
-            direction: "outbound",
-            fromNumber: dto.fromNumber,
-            toNumber: dto.toNumber,
-            number: dto.fromNumber,
-            gatewayId: num.gatewayId,
-            applicationId: app.id,
-            status: "queued",
-          })
-          .returning();
-        await this.webhooks.enqueue(
-          tx,
-          app.webhookUrl,
-          "call.initiated",
-          row,
-          callUuid,
-        );
+      .insert(calls)
+      .values({
+        uuid: callUuid,
+        direction: "outbound",
+        fromNumber: dto.fromNumber,
+        toNumber: dto.toNumber,
+        number: dto.fromNumber,
+        gatewayId: num.gatewayId,
+        status: "queued",
       })
+      .returning()
       // calls_one_live_per_number: the number already has a non-terminal call.
       .catch((e) =>
         rethrowUniqueViolation(e, "number is already handling a call"),
       );
-    this.webhooks.notify();
 
     const session: CallSession = {
       callUuid,
       direction: "outbound",
       gsmChannelId: `gsm-${callUuid}`,
       appChannelId: `app-${callUuid}`,
-      application: app,
+      media,
       gateway,
       fromNumber: dto.fromNumber,
       toNumber: dto.toNumber,
       answered: false,
       ended: false,
-      extraHeaders: normalizeExtraHeaders(dto.extraHeaders) ?? app.extraHeaders,
+      extraHeaders:
+        normalizeExtraHeaders(dto.extraHeaders) ?? media.extraHeaders,
     };
     this.sessions.add(session);
 
@@ -144,10 +127,10 @@ export class CallsService {
     // This gateway does not send a 180 for the originated leg, so alerting is
     // emitted as soon as Asterisk accepts the originate.
     await this.life.markRinging(session);
-    return this.get(callUuid);
+    return this.find(callUuid);
   }
 
-  async get(uuid: string) {
+  private async find(uuid: string) {
     const [call] = await this.db
       .select()
       .from(calls)
@@ -157,7 +140,19 @@ export class CallsService {
     return call;
   }
 
-  async list(limit = 50, status?: CallStatus, cursor?: string) {
+  async get(uuid: string, opts: { live?: boolean } = {}) {
+    const call = await this.find(uuid);
+    const live = LIVE_STATUSES.includes(call.status);
+
+    // Live vs CDR split: `?status=live` returns only active calls, while the
+    // plain endpoint returns the finalized CDR. A live call has no CDR yet.
+    if (opts.live && !live) throw new NotFoundException("call is not live");
+    if (!opts.live && live) throw new NotFoundException("call has not ended");
+
+    return call;
+  }
+
+  async list(limit = 50, status?: CallStatus | "live", cursor?: string) {
     const take = clampLimit(limit);
     const page = cursor ? decodeCursor(cursor) : undefined;
     const rows = await this.db
@@ -165,7 +160,11 @@ export class CallsService {
       .from(calls)
       .where(
         and(
-          status ? eq(calls.status, status) : undefined,
+          status === "live"
+            ? inArray(calls.status, LIVE_STATUSES)
+            : status
+              ? eq(calls.status, status)
+              : undefined,
           page
             ? sql`(${calls.startedAt}, ${calls.uuid}) < (${new Date(page.at)}, ${page.id}::uuid)`
             : undefined,
@@ -183,7 +182,7 @@ export class CallsService {
   }
 
   async hangup(uuid: string) {
-    const call = await this.get(uuid);
+    const call = await this.find(uuid);
     const session = this.sessions.get(uuid);
     if (!session || this.life.isTerminal(call.status))
       throw new ConflictException(`call is not live (status ${call.status})`);
@@ -192,7 +191,7 @@ export class CallsService {
   }
 
   async transfer(uuid: string, dto: TransferCallDto) {
-    const call = await this.get(uuid);
+    const call = await this.find(uuid);
     const session = this.sessions.get(uuid);
     if (!session || this.life.isTerminal(call.status))
       throw new ConflictException(`call is not live (status ${call.status})`);
@@ -208,8 +207,8 @@ export class CallsService {
     const nextId = `app-${uuid}-${Date.now()}`;
     const pending: NonNullable<CallSession["pendingTransfer"]> = {
       channelId: nextId,
-      application: target,
-      extraHeaders: target.extraHeaders,
+      media: this.mediaFactory.fromApplication(target),
+      extraHeaders: null,
     };
     session.pendingTransfer = pending;
     try {
@@ -217,9 +216,8 @@ export class CallsService {
         session,
         nextId,
         `transfer-leg,${uuid}`,
-        target,
-        target.extraHeaders,
-        "transfer",
+        pending.media,
+        null,
       );
       // The leg can answer before originateAppLeg() returns; only arm the
       // watchdog if this pending transfer is still the active one.
@@ -240,6 +238,6 @@ export class CallsService {
         `could not reach target application: ${(e as Error).message}`,
       );
     }
-    return this.get(uuid);
+    return this.find(uuid);
   }
 }

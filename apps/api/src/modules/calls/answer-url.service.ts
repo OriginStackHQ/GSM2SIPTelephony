@@ -1,19 +1,17 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import type {
-  Application,
-  CallDirection,
-  CallStatus,
-} from "@gsm2sip-telephony/database";
+import type { CallDirection, CallStatus } from "@gsm2sip-telephony/database";
 import { AppConfig } from "../../config/configuration.js";
 import {
   canonicalContentType,
   contentTypeProblem,
 } from "../applications/content-type.js";
 import { extraHeadersProblem, normalizeExtraHeaders } from "./extra-headers.js";
-import { parseAnswer } from "./answer.js";
+import { parseAnswer, type AnswerSpec } from "./answer.js";
 import { assertSafeUrl, urlShapeProblem } from "./safe-url.js";
 import { CallbacksService } from "../callbacks/callbacks.service.js";
+import type { CallbackParams } from "../callbacks/callback-types.js";
+import type { CallMedia } from "./call-media.js";
 
 export interface ResolveContext {
   callUuid: string;
@@ -21,9 +19,7 @@ export interface ResolveContext {
   toNumber: string;
   direction: CallDirection;
   callStatus: CallStatus;
-  leg: "initial" | "transfer";
   extraHeaders?: string | null;
-  previousApplicationId?: string;
 }
 
 export interface ResolvedTarget {
@@ -56,8 +52,9 @@ function withQuery(url: string, key: string, value: string): string {
 
 /**
  * Answer URL resolution. One request per application leg; the
- * response's `<Stream>`/JSON decides the media URL and overrides the application
- * defaults for this call.
+ * response's `<Stream>` decides the media URL and its attributes. When the
+ * primary Answer URL is unreachable or returns invalid XML, the application's
+ * `fallbackAnswerUrl` is tried.
  */
 @Injectable()
 export class AnswerUrlService {
@@ -82,12 +79,13 @@ export class AnswerUrlService {
   }
 
   async resolve(
-    app: Application,
+    media: CallMedia,
     ctx: ResolveContext,
   ): Promise<ResolvedTarget> {
-    await this.assertUrl(app.answerUrl, "answer", "answerUrl");
+    const answerUrl = media.answerUrl;
+    await this.assertUrl(answerUrl, "answer", "answerUrl");
     const extraHeaders =
-      normalizeExtraHeaders(ctx.extraHeaders ?? app.extraHeaders) ?? "";
+      normalizeExtraHeaders(ctx.extraHeaders ?? media.extraHeaders) ?? "";
     const params = {
       ...this.callbacks.base(
         {
@@ -100,56 +98,50 @@ export class AnswerUrlService {
         "StartApp",
       ),
       ALegUUID: ctx.callUuid,
-      ApplicationId: app.id,
-      Leg: ctx.leg,
-      ...(ctx.previousApplicationId
-        ? { PreviousApplicationId: ctx.previousApplicationId }
-        : {}),
+      // Sent for API-initiated outbound calls; here RequestUUID and
+      // CallUUID are the same platform uuid.
+      ALegRequestUUID: ctx.callUuid,
     };
-    // The per-call context travels only in the answer_url query, matching
-    // Plivo (which preserves the query string but does not forward custom form
-    // fields).
-    const answerUrl = withQuery(app.answerUrl, "ExtraHeaders", extraHeaders);
+    // The per-call context travels only in the answer_url query: the query
+    // string is preserved, but custom form fields are not forwarded.
+    const answerUrlWithQuery = withQuery(
+      answerUrl,
+      "ExtraHeaders",
+      extraHeaders,
+    );
 
-    const headers: Record<string, string> = {
-      "X-GSM-Call-Id": ctx.callUuid,
-      "X-GSM-Application-Id": app.id,
-      "X-GSM-Leg": ctx.leg,
-    };
-    if (!app.callbackSecret && process.env.NODE_ENV === "production") {
-      throw new AnswerUrlError(`application ${app.name} has no callbackSecret`);
-    }
-
-    const method = app.answerMethod ?? "POST";
-    let res: Response;
+    let spec: AnswerSpec;
     try {
-      res = await this.callbacks.answer(
-        app,
-        method,
-        answerUrl,
+      spec = await this.fetchAnswer(
+        media,
+        media.answerMethod,
+        answerUrlWithQuery,
         params,
-        headers,
-        this.timeoutMs,
       );
-    } catch (e) {
-      throw new AnswerUrlError(
-        `Answer URL request failed: ${(e as Error).message}`,
+    } catch (primaryError) {
+      if (!media.fallbackAnswerUrl) throw primaryError;
+      await this.assertUrl(
+        media.fallbackAnswerUrl,
+        "answer",
+        "fallbackAnswerUrl",
       );
-    }
-    if (!res.ok)
-      throw new AnswerUrlError(`Answer URL returned HTTP ${res.status}`);
-
-    const text = await res.text();
-    if (Buffer.byteLength(text) > MAX_ANSWER_BYTES)
-      throw new AnswerUrlError("Answer response is too large");
-
-    let spec;
-    try {
-      spec = parseAnswer(text);
-    } catch (e) {
-      throw new AnswerUrlError(
-        `Answer response is invalid: ${(e as Error).message}`,
+      const fallbackUrl = withQuery(
+        media.fallbackAnswerUrl,
+        "ExtraHeaders",
+        extraHeaders,
       );
+      try {
+        spec = await this.fetchAnswer(
+          media,
+          media.fallbackMethod,
+          fallbackUrl,
+          params,
+        );
+      } catch (fallbackError) {
+        throw new AnswerUrlError(
+          `Answer URL and fallback failed: ${(primaryError as Error).message}; ${(fallbackError as Error).message}`,
+        );
+      }
     }
 
     const codec = "ulaw" as const;
@@ -179,20 +171,56 @@ export class AnswerUrlService {
       uri: spec.uri,
       extraHeaders:
         responseHeaders ??
-        normalizeExtraHeaders(ctx.extraHeaders ?? app.extraHeaders),
-      contentType: canonicalContentType(spec.contentType ?? app.contentType),
-      bidirectional: spec.bidirectional ?? app.bidirectional,
-      keepCallAlive: spec.keepCallAlive ?? app.keepCallAlive,
-      statusCallbackUrl: spec.statusCallbackUrl ?? app.statusCallbackUrl,
-      statusCallbackMethod:
-        spec.statusCallbackMethod ?? app.statusCallbackMethod ?? "POST",
-      statusCallbackSecret:
-        (spec.statusCallbackUrl ?? app.statusCallbackUrl)
-          ? this.callbacks.applicationSecret(app)
-          : null,
+        normalizeExtraHeaders(ctx.extraHeaders ?? media.extraHeaders),
+      contentType: canonicalContentType(spec.contentType),
+      bidirectional: spec.bidirectional ?? false,
+      keepCallAlive: spec.keepCallAlive ?? false,
+      statusCallbackUrl: spec.statusCallbackUrl ?? null,
+      statusCallbackMethod: spec.statusCallbackMethod ?? "POST",
+      statusCallbackSecret: spec.statusCallbackUrl
+        ? media.callbackSecret
+        : null,
     };
-    this.log.debug(`resolved ${app.name} for ${ctx.callUuid}: ${codec}`);
+    this.log.debug(`resolved ${media.name} for ${ctx.callUuid}: ${codec}`);
     return resolved;
+  }
+
+  /** Request one Answer URL and parse its `<Stream>` response. */
+  private async fetchAnswer(
+    media: CallMedia,
+    method: "POST" | "GET",
+    url: string,
+    params: CallbackParams,
+  ): Promise<AnswerSpec> {
+    let res: Response;
+    try {
+      res = await this.callbacks.answer(
+        media.callbackSecret,
+        method,
+        url,
+        params,
+        {},
+        this.timeoutMs,
+      );
+    } catch (e) {
+      throw new AnswerUrlError(
+        `Answer URL request failed: ${(e as Error).message}`,
+      );
+    }
+    if (!res.ok)
+      throw new AnswerUrlError(`Answer URL returned HTTP ${res.status}`);
+
+    const text = await res.text();
+    if (Buffer.byteLength(text) > MAX_ANSWER_BYTES)
+      throw new AnswerUrlError("Answer response is too large");
+
+    try {
+      return parseAnswer(text);
+    } catch (e) {
+      throw new AnswerUrlError(
+        `Answer response is invalid: ${(e as Error).message}`,
+      );
+    }
   }
 
   private async assertUrl(

@@ -1,7 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { HttpClient, InjectHttpClient } from "@nestjs/http-client";
-import type { Application } from "@gsm2sip-telephony/database";
 import { assertSafeUrl } from "@gsm2sip-telephony/telephony-common";
 import { AppConfig } from "../../config/configuration.js";
 import { CallbackSigner } from "./callback-signer.js";
@@ -31,6 +30,7 @@ export class CallbacksService {
   private readonly log = new Logger(CallbacksService.name);
   private readonly allowedHosts: string[];
   private readonly allowInsecure: boolean;
+  private readonly callbackSecret: string;
 
   constructor(
     @InjectHttpClient("callbacks") private readonly http: HttpClient,
@@ -41,6 +41,9 @@ export class CallbacksService {
       infer: true,
     });
     this.allowInsecure = config.getOrThrow("security.allowInsecureWs", {
+      infer: true,
+    });
+    this.callbackSecret = config.getOrThrow("security.callbackSecret", {
       infer: true,
     });
   }
@@ -58,9 +61,9 @@ export class CallbacksService {
     };
   }
 
-  /** Decrypted per-application callback secret. */
-  applicationSecret(app: Application | null): string | null {
-    return this.signer.applicationSecret(app);
+  /** Platform V3 callback secret (`CALLBACK_SECRET`). */
+  secret(): string {
+    return this.callbackSecret;
   }
 
   /**
@@ -68,14 +71,14 @@ export class CallbacksService {
    * XML/JSON. Redirects are errors and the timeout is enforced.
    */
   answer(
-    app: Application,
+    secret: string | null,
     method: CallbackMethod,
     url: string,
     params: CallbackParams,
     extraHeaders: Record<string, string>,
     timeoutMs: number,
   ): Promise<Response> {
-    const signed = this.signer.sign(app, method, url, params);
+    const signed = this.signer.sign(secret, method, url, params);
     const headers: Record<string, string> = {
       ...extraHeaders,
       ...signed.headers,
@@ -109,17 +112,23 @@ export class CallbacksService {
 
   /** Fire-and-forget `ringUrl`/`hangupUrl`/stream-status callback, 3 attempts. */
   notify(
-    app: Application | null,
+    secret: string | null,
     target: CallbackTarget,
     params: CallbackParams,
     event: string,
   ): void {
     if (!target.url) return;
-    void this.deliver(app, target.url, target.method ?? "POST", params, event);
+    void this.deliver(
+      secret,
+      target.url,
+      target.method ?? "POST",
+      params,
+      event,
+    );
   }
 
   private async deliver(
-    app: Application | null,
+    secret: string | null,
     base: string,
     method: CallbackMethod,
     params: CallbackParams,
@@ -135,7 +144,7 @@ export class CallbacksService {
         this.allowedHosts,
       );
 
-      const signed = this.signer.sign(app, method, base, params);
+      const signed = this.signer.sign(secret, method, base, params);
       const headers: Record<string, string> = {
         "X-GSM-Event": event,
         ...signed.headers,

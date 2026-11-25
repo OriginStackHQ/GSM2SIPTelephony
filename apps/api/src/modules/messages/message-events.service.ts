@@ -17,7 +17,7 @@ import {
 } from "@gsm2sip-telephony/database";
 import type { TextMessageReceivedEvent } from "../ari/ari.types.js";
 import { GatewaysService } from "../gateways/gateways.service.js";
-import type { WebhookEvent } from "../webhooks/webhooks.service.js";
+import type { MessageEvent } from "./message-callback.js";
 import { MessagesService } from "./messages.service.js";
 import {
   headerMap,
@@ -30,8 +30,8 @@ import {
 const parseParts = (raw: string | undefined): number | null =>
   parseInt(raw ?? "", 10) || null;
 
-/** One webhook per delivery-report transition; the report's status picks the event. */
-const REPORT_EVENT: Partial<Record<MessageStatus, WebhookEvent>> = {
+/** One callback per delivery-report transition; the report's status picks the event. */
+const REPORT_EVENT: Partial<Record<MessageStatus, MessageEvent>> = {
   submitted: "message.submitted",
   delivered: "message.delivered",
   undelivered: "message.undelivered",
@@ -119,12 +119,11 @@ export class MessageEventsService {
       if (!event) return { message: updated, app: null, event: null };
       return {
         message: updated,
-        app: await this.messages.enqueue(tx, updated, event),
+        app: await this.messages.appFor(tx, updated),
         event,
       };
     });
     if (!result) return;
-    this.messages.notifyWebhooks();
     if (result.event)
       this.messages.notifyCallback(result.app, result.message, result.event);
   }
@@ -194,11 +193,10 @@ export class MessageEventsService {
       if (!m) return null;
       return {
         message: m,
-        app: await this.messages.enqueue(tx, m, "message.received"),
+        app: await this.messages.appFor(tx, m),
       };
     });
     if (!result) return;
-    this.messages.notifyWebhooks();
     this.messages.notifyCallback(
       result.app,
       result.message,

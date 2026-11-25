@@ -46,10 +46,9 @@ refuses to start against an un-migrated database. Compose builds `DATABASE_URL`
 from the `POSTGRES_*` values used by the postgres image; for local Node
 (`pnpm dev`, `db:*`) set `DATABASE_URL` in `.env` yourself. Keep
 `POSTGRES_PASSWORD` URL-safe or URL-encode it: it is interpolated into
-`DATABASE_URL`, so raw `@ : / # %` break the DSN. `API_KEY` and
-`WEBHOOK_SECRET` must be at least 16 characters, and `WS_CREDENTIAL_KEY` at
-least 32, or the API refuses to boot; in production `ARI_PASSWORD` is required
-too.
+`DATABASE_URL`, so raw `@ : / # %` break the DSN. `API_KEY` must be at least 16
+characters, and `WS_CREDENTIAL_KEY` and `CALLBACK_SECRET` at least 32, or the
+API refuses to boot; in production `ARI_PASSWORD` is required too.
 
 Live call state lives in memory, so on boot the API marks calls left
 `queued`/`ringing`/`in-progress` as `failed`. This assumes a single API
@@ -64,8 +63,7 @@ use `node:22-alpine`). Tests run with **Vitest**.
 Swagger UI is at **http://localhost:3080/docs** (schema: `/docs-json`). Click **Authorize** and enter
 your `API_KEY` once — every `/v1/*` operation then sends `X-API-Key` from "Try it out". `GET /` and `/health` stay public:
 the root returns a small JSON landing payload (`{name,status,docs,health,api}`) and `/health` returns 503 unless
-Postgres, ARI REST, the ARI event WebSocket, the media edge (when `MEDIA_EDGE_HEALTH_URL` is set) and the
-outbox relay are healthy.
+Postgres, ARI REST, the ARI event WebSocket, and the media edge (when `MEDIA_EDGE_HEALTH_URL` is set) are healthy.
 
 Every response carries `X-Request-Id` (a valid inbound value is echoed). Logs are structured JSON by default,
 including `requestId` and, on `/v1/calls/:uuid` and `/v1/messages/:uuid`, `callId`/`messageId`; set
@@ -75,35 +73,25 @@ Quick start:
 
 ```
 POST /v1/gateways      {"name":"gsm-1","sipUser":"1001","sipPassword":"<12+ chars>"}
-POST /v1/applications  {"name":"bot","targetType":"websocket","answerUrl":"http://host.docker.internal:7860/answer","extraHeaders":"customerId=12345,language=es"}
+POST /v1/applications  {"name":"bot","answerUrl":"http://host.docker.internal:7860/answer"}
 POST /v1/numbers       {"msisdn":"+919876543210","gatewayId":"<id>","applicationId":"<id>"}
-POST /v1/calls         {"fromNumber":"+919876543210","toNumber":"+14155550100","applicationId":"<id>"}
+POST /v1/calls         {"fromNumber":"+919876543210","toNumber":"+14155550100","answerUrl":"https://bot.example.com/answer"}
 POST /v1/messages      {"fromNumber":"+919876543210","toNumber":"+14155550100","text":"hi","applicationId":"<id>"}
 ```
 
-WebSocket applications get a generated `callbackSecret` in the create response (shown once); SIP applications must supply one (32–128 characters). The secret signs Answer URL and callback requests with `X-GSM2SIP-Signature-V3`.
+Applications are Plivo/Vobiz-shaped: `answerUrl` is required, `hangupUrl` defaults to it, and `fallbackAnswerUrl` is used when the primary is unreachable or returns invalid XML. There is no `targetType` or per-application secret. The platform `CALLBACK_SECRET` signs Answer URL and callback requests with `X-GSM2SIP-Signature-V3`.
 
 numbers are also auto-created from the gateway's `X-GW-Number-N` announcement after it registers.
-Webhooks go to the application's `webhookUrl`, signed with HMAC-SHA256 in
-`X-GSM2SIP-Signature`. Calls: `call.initiated`, `call.ringing`, `call.answered`,
-`call.completed`, `call.busy`, `call.no-answer`, `call.failed`, `call.cancelled`
-(a terminal call emits exactly one of the five terminal events).
-Outbound `call.ringing` fires when Asterisk accepts the originate (this gateway sends
-no SIP `180`); inbound uses the real ARI `Ring` state.
-SMS: `message.initiated`, `message.sent`, `message.submitted`, `message.delivered`,
-`message.undelivered`, `message.failed`, `message.received`. The payload is
-`{id, event, at, data}`, where `data` uses the same fields as the REST API
-and `id` is repeated in `X-GSM2SIP-Event-Id` (one id per event, reused by retries). Each
-event is written to the `nest_outbox` table in the same transaction as the call/message row,
-so a restart does not lose it. The relay retries with backoff on network errors, 5xx, 408 and
-429; other 4xx responses are not retried, and an event that exhausts its 3 attempts is kept in
-`nest_outbox.dead_letters`. A daily job prunes `nest_outbox.inbox` after 30 days and dead
-letters after 14 days (`OUTBOX_INBOX_RETENTION_DAYS`, `OUTBOX_DEAD_LETTER_RETENTION_DAYS`).
+Call notifications use the Plivo/Vobiz callback URLs: `answerUrl` (required),
+`ringUrl` (outbound only), and `hangupUrl` (defaults to `answerUrl`), all signed
+with `X-GSM2SIP-Signature-V3`. Outbound `ringUrl` fires when Asterisk accepts the
+originate (this gateway sends no SIP `180`); inbound uses the real ARI `Ring`
+state. See `docs/README.md` §5.2.
 
-SMS events also go to the application's `messageUrl` (when set) as Plivo-style
+SMS events go to the application's `messageUrl` (when set) as Plivo-style
 form/query parameters (`From`, `To`, `MessageUUID`, `Type`, `Direction`, `Status`,
 `Text` inbound, `Units` outbound, `Event`), signed with the V3 headers and the
-application's `callbackSecret`; see `docs/README.md` §5.2.2.
+platform `CALLBACK_SECRET`; see `docs/README.md` §5.2.2.
 
 Point the GSM2SIP app at: server = this host, user = `sipUser`, password = `sipPassword`.
 
@@ -143,7 +131,7 @@ e-commerce backend --POST /v1/calls (extraHeaders=customerId=...)--> control pla
 {
   "fromNumber": "+919876543210",
   "toNumber": "+14155550100",
-  "applicationId": "<id>",
+  "answerUrl": "https://bot.example.com/answer",
   "extraHeaders": "customerId=12345", // or a short-lived signed token
 }
 ```

@@ -1,9 +1,6 @@
 import { Injectable } from "@nestjs/common";
-import type {
-  Application,
-  CallDirection,
-  Gateway,
-} from "@gsm2sip-telephony/database";
+import type { CallDirection, Gateway } from "@gsm2sip-telephony/database";
+import type { CallMedia } from "./call-media.js";
 
 export interface CallSession {
   callUuid: string;
@@ -11,13 +8,14 @@ export interface CallSession {
   gsmChannelId: string;
   appChannelId: string;
   bridgeId?: string;
-  application: Application;
+  /** Media config for the current application leg. */
+  media: CallMedia;
   gateway: Gateway;
   fromNumber: string;
   toNumber: string;
   answered: boolean;
   ended: boolean;
-  /** call.ringing is emitted once even if ARI repeats the Ringing state. */
+  /** The ring callback is emitted once even if ARI repeats the Ringing state. */
   ringingNotified?: boolean;
   /** Effective `key1=value1,key2=value2` context for the current application leg. */
   extraHeaders: string | null;
@@ -25,7 +23,7 @@ export interface CallSession {
   /** Replacement application leg in flight (transfer); applied when it answers. */
   pendingTransfer?: {
     channelId: string;
-    application: Application;
+    media: CallMedia;
     extraHeaders: string | null;
     /** Cleared if the replacement leg never answers. */
     timer?: NodeJS.Timeout;

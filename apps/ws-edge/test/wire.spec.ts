@@ -33,6 +33,18 @@ describe("wire contract", () => {
     });
   });
 
+  it("uses an empty accountId when an outbound call has no application", () => {
+    expect(
+      startEvent({
+        callId: "c-1",
+        streamId: "s-1",
+        accountId: null,
+      }),
+    ).toMatchObject({
+      start: { accountId: "" },
+    });
+  });
+
   it("base64-encodes media and keeps the wire field names", () => {
     const ev = mediaEvent({
       streamId: "s-1",

@@ -57,7 +57,7 @@ function parseXml(body: string): AnswerSpec {
   if (!doc || typeof doc !== "object")
     throw new AnswerParseError("response is not valid XML");
 
-  // Plivo requires a <Response> root; other instructions may precede the
+  // The response requires a <Response> root; other instructions may precede the
   // single <Stream>.
   const root = doc as Record<string, unknown>;
   const response = root.Response;

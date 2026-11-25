@@ -22,7 +22,8 @@ export const mediaGrants = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     callUuid: uuid("call_uuid").notNull(),
-    applicationId: uuid("application_id").notNull(),
+    /** Null for outbound calls, which have no application row. */
+    applicationId: uuid("application_id"),
     route: varchar("route", { length: 16 }).notNull().default("edge"),
     uri: varchar("uri", { length: 500 }).notNull(),
     /** Internal `key1=value1,key2=value2` form. */
@@ -33,7 +34,7 @@ export const mediaGrants = pgTable(
     keepCallAlive: boolean("keep_call_alive").notNull().default(false),
     statusCallbackUrl: varchar("status_callback_url", { length: 500 }),
     statusCallbackMethod: varchar("status_callback_method", { length: 8 }),
-    /** Encrypted per-application callback secret used to sign stream status events. */
+    /** Encrypted platform callback secret (`CALLBACK_SECRET`) for stream status events. */
     statusCallbackSecret: varchar("status_callback_secret", { length: 256 }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })

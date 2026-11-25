@@ -1,6 +1,6 @@
 """Inbound media bot for the GSM2SIPTelephony stack.
 
-Speaks the Plivo Audio Streaming contract the stack uses: an Answer URL that
+Speaks the audio streaming contract the stack uses: an Answer URL that
 returns ``<Response><Stream>`` and a μ-law 8 kHz media WebSocket handled by
 ``PlivoFrameSerializer``. Point the application's Answer URL at
 ``http://host.docker.internal:7860/answer``.
@@ -41,9 +41,9 @@ from pipecat.workers.runner import WorkerRunner
 
 load_dotenv()
 
-# Plivo Audio Streaming is μ-law at 8 kHz; the pipeline runs at 16 kHz so the
+# Audio streaming is μ-law at 8 kHz; the pipeline runs at 16 kHz so the
 # serializer resamples once on each side.
-PLIVO_SAMPLE_RATE = 8000
+STREAM_SAMPLE_RATE = 8000
 PIPELINE_SAMPLE_RATE = 16000
 
 SYSTEM_PROMPT = (
@@ -132,7 +132,7 @@ def create_tts() -> DeepgramFluxTTSService:
 @app.api_route("/answer", methods=["GET", "POST"])
 async def answer(request: Request) -> Response:
     """Answer URL: point the media stream back at this server."""
-    # Plivo-like precedence: the answer_url query (caller context) wins over
+    # Precedence: the answer_url query (caller context) wins over
     # the form body (provider params).
     form: dict[str, str] = {}
     if request.method == "POST":
@@ -172,13 +172,19 @@ async def answer(request: Request) -> Response:
     return Response(content=xml, media_type="application/xml")
 
 
+@app.api_route("/hangup", methods=["GET", "POST"])
+async def hangup(request: Request) -> Response:
+    """Hangup URL: acknowledge the end-of-call callback."""
+    return Response("ok", media_type="text/plain")
+
+
 async def run_bot(websocket: WebSocket, call_id: str) -> None:
     serializer = PlivoFrameSerializer(
         stream_id=uuid.uuid4().hex,
         call_id=call_id,
         params=PlivoFrameSerializer.InputParams(
-            audio_in_sample_rate=PLIVO_SAMPLE_RATE,
-            audio_out_sample_rate=PLIVO_SAMPLE_RATE,
+            audio_in_sample_rate=STREAM_SAMPLE_RATE,
+            audio_out_sample_rate=STREAM_SAMPLE_RATE,
             auto_hang_up=False,
         ),
     )

@@ -3,10 +3,10 @@ import { CallbacksModule } from "../callbacks/callbacks.module.js";
 import { MediaEdgeGuard } from "../../common/guards/media-edge.guard.js";
 import { ApplicationsModule } from "../applications/applications.module.js";
 import { MediaGrantsModule } from "../media-grants/media-grants.module.js";
-import { WebhooksModule } from "../webhooks/webhooks.module.js";
 import { CallCallbacksService } from "./call-callbacks.service.js";
 import { CallEventsService } from "./call-events.service.js";
 import { CallLifecycleService } from "./call-lifecycle.service.js";
+import { CallMediaFactory } from "./call-media.js";
 import { CallOriginationService } from "./call-origination.service.js";
 import { CallSessions } from "./call-sessions.js";
 import { CallSweeperService } from "./call-sweeper.service.js";
@@ -16,17 +16,13 @@ import { InternalCallsController } from "./internal-calls.controller.js";
 import { AnswerUrlService } from "./answer-url.service.js";
 
 @Module({
-  imports: [
-    ApplicationsModule,
-    WebhooksModule,
-    MediaGrantsModule,
-    CallbacksModule,
-  ],
+  imports: [ApplicationsModule, MediaGrantsModule, CallbacksModule],
   controllers: [CallsController, InternalCallsController],
   providers: [
     CallsService,
     CallSessions,
     CallLifecycleService,
+    CallMediaFactory,
     CallCallbacksService,
     CallOriginationService,
     CallSweeperService,

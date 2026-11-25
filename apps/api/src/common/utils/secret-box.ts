@@ -48,5 +48,3 @@ export function decryptSecret(value: string, key: Buffer): string {
     decipher.final(),
   ]).toString("utf8");
 }
-
-

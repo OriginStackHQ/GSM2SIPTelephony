@@ -30,10 +30,10 @@ Related: `PLAN.md` §6.5, §7, `apps/api/src/modules/calls/dial-string.ts`
   `frameSizeFor()`), `apps/api/src/modules/media-grants/media-grants.service.ts`,
   and `packages/database/src/schema/media-grant.entity.ts` allow only `ulaw`;
   migration `0016_media_grant_codec_ulaw` sets the DB check.
-- **`callbackSecret`**: required on create for every application; 32–128 chars;
-  stored encrypted; WebSocket create returns it once; never clearable on update
-  (`apps/api/src/modules/applications/dto/applications.dto.ts`,
-  `applications.service.ts`).
+- **`CALLBACK_SECRET`**: platform-level V3 secret (32+ chars) used to sign
+  every Answer URL, ring/hangup, stream-status, and SMS callback. It is not
+  stored per application (`apps/api/src/config/env.validation.ts`,
+  `callbacks.service.ts`).
 - **Observability**: every response carries `X-Request-Id`; logs are JSON by
   default (`LOG_JSON`), with `requestId` and `callId`/`messageId` on detail
   routes (`apps/api/src/common/logging/request-id.middleware.ts`,
@@ -41,6 +41,11 @@ Related: `PLAN.md` §6.5, §7, `apps/api/src/modules/calls/dial-string.ts`
 - **Pagination**: `GET /v1/calls` and `/v1/messages` accept `cursor=` and return
   `X-Next-Cursor` (`apps/api/src/common/utils/pagination.ts`,
   `calls.controller.ts`, `messages.controller.ts`).
+- **Live vs CDR**: `GET /v1/calls/{uuid}?status=live` returns only active calls
+  (`queued`, `ringing`, `in-progress`) and 404s once terminal; the plain
+  `GET /v1/calls/{uuid}` returns the finalized CDR and 404s while live.
+  `GET /v1/calls?status=live` lists only active calls
+  (`calls.controller.ts`, `calls.service.ts`).
 - **Message fidelity**: `messages` stores `encoding`, `smsc`, `smsc_status`,
   `reported_at` (`packages/database/src/schema/message.entity.ts`); inbound
   `X-SMS-Received` sets `createdAt`; outbound parts and encoding are measured at
@@ -96,9 +101,8 @@ The only structural difference from Plivo is the `[edge]` hop: Asterisk 22.10.1
 cannot dial an inline URL, so it dials a stable section and the edge connects to
 the resolved bot URL. From the bot's side the contract is identical.
 
-Keep native SIP:
-
-- `targetType: "sip"` is supported; see §12.
+Inbound and outbound media are websocket-only. The Answer URL response decides
+the media; there is no `targetType` or PJSIP dial-string application.
 
 ## 2. Why
 
@@ -131,9 +135,9 @@ Keep native SIP:
 
 ### 3.1 One edge route for every websocket app
 
-Every `targetType: "websocket"` application has an `https://` `answerUrl`
-(Answer URL) and goes through the edge. A bot with a fixed endpoint returns a
-constant `<Response><Stream>wss://…</Stream></Response>`.
+Every application has an `https://` `answerUrl` (Answer URL) and goes through
+the edge. A bot with a fixed endpoint returns a constant
+`<Response><Stream>wss://…</Stream></Response>`.
 `websocket_client.conf` keeps only the stable `[edge]` section.
 
 ### 3.2 Edge adapter (`answerUrl`)
@@ -146,7 +150,7 @@ API before originating the app leg
   POST/GET answerUrl  (form-encoded/query, Plivo fields, V3-signed)
   app returns <Response><Stream …>wss://bot…</Stream></Response>
   validate URL + attributes
-  resolve extraHeaders (response > call DTO > app default)
+  resolve extraHeaders (response > call DTO)
   create a call-scoped media grant (codec, attrs)
         │
         ▼
@@ -160,19 +164,18 @@ Asterisk ──WS──► edge ──redeem grant──► API ──uri + attr
 
 ### 3.3 Selection in `originateAppLeg()`
 
-Resolve first, then dial:
+Always resolve the Answer URL, then dial the edge:
 
 ```ts
-// "sip" keeps the PJSIP dial string; every websocket app has an Answer URL
-function dialFor(app: Application, ctx: DialContext): string {
-  if (app.targetType === "sip") return app.answerUrl!;
+function dialFor(ctx: DialContext): string {
   return `WebSocket/edge/c(${ctx.codec})v(grant=${enc(ctx.grantId)},${common(ctx)})f(json)`;
 }
 ```
 
-- Inbound and outbound calls both resolve the bound application's `answerUrl`
-  before `originateAppLeg()`; `CallStatus` is `ringing` (inbound) or
-  `in-progress` (outbound/transfer) and `Leg` is `initial` or `transfer`.
+- Inbound calls resolve the bound application's `answerUrl`; outbound calls
+  carry `answerUrl` in the create-call request. There is no `targetType` and no
+  PJSIP dial-string application. `CallStatus` is `ringing` (inbound) or
+  `in-progress` (outbound/transfer).
 - `codec` is always `ulaw` (stock `PlivoFrameSerializer`).
 - `f(json)` selects JSON control on the edge connection (structured
   `MEDIA_START`/`DTMF_END`/marks) so the adapter parses events reliably. It does
@@ -182,48 +185,35 @@ function dialFor(app: Application, ctx: DialContext): string {
 
 ### 4.1 `applications`
 
-Columns:
+A Plivo/Vobiz-shaped voice application:
 
 ```
-answer_method          varchar(8)      -- 'POST' | 'GET', default 'POST'
-callback_secret          varchar(256)    -- encrypted, write-only; HMAC
-content_type           varchar(64)     -- contentType; default audio/x-mulaw;rate=8000
-bidirectional          boolean not null default false
-keep_call_alive        boolean not null default false
-status_callback_url    varchar(500)    -- stream status callback URL
-status_callback_method varchar(8)      -- 'POST' | 'GET', default 'POST'
-ring_url               varchar(500)
-ring_method            varchar(8)      -- 'POST' | 'GET', default 'POST'
-hangup_url             varchar(500)
-hangup_method          varchar(8)      -- 'POST' | 'GET', default 'POST'
-message_url            varchar(500)    -- inbound SMS + outbound status callback
-message_method         varchar(8)      -- 'POST' | 'GET', default 'POST'
+answer_url             varchar(500) not null  -- Answer URL
+answer_method          varchar(8)             -- 'POST' | 'GET', default 'POST'
+fallback_answer_url    varchar(500)           -- used when answer_url fails
+fallback_method        varchar(8)             -- 'POST' | 'GET', default 'POST'
+hangup_url             varchar(500)           -- defaults to answer_url
+hangup_method          varchar(8)             -- 'POST' | 'GET', default 'POST'
+message_url            varchar(500)           -- inbound SMS + outbound status callback
+message_method         varchar(8)             -- 'POST' | 'GET', default 'POST'
+enabled                boolean not null default true
 ```
-
-`answer_url` already exists; keep it `NOT NULL` and reinterpret it as the
-websocket Answer URL / SIP PJSIP dial string.
-
-Per-application bot credentials and TLS client options (`ws_username`,
-`ws_password`, `ws_tls_verify`, `ws_ca_file`) were dropped in
-`0010_drop_ws_credentials`; the edge always uses system TLS trust and sends no
-client credentials to the bot.
 
 Rules:
 
-- `target_type = 'sip'` requires `answer_url` (PJSIP).
-- `target_type = 'websocket'` requires `answer_url` (an `https://` Answer URL)
-  and always uses the Plivo wire contract: `c(ulaw)`, so `content_type` must be
-  `audio/x-mulaw;rate=8000`.
-- `contentType`, `bidirectional`, `keepCallAlive`, `statusCallback*`,
-  `ringUrl`/`ringMethod`, `hangupUrl`/`hangupMethod`, and
-  `messageUrl`/`messageMethod` are application defaults. The `answerUrl`
-  response overrides the stream fields per call; omitted fields fall back to the
-  application defaults, then to Plivo's defaults.
-- `answerMethod`, `statusCallbackMethod`, `ringMethod`, `hangupMethod`, and
-  `messageMethod` are `POST` (default) or `GET`; `GET` sends the same fields as
-  query parameters.
-- `ringUrl`/`hangupUrl`, stream `statusCallbackUrl`, and `messageUrl` callbacks
-  are signed with the application's `callbackSecret` (see §5.2).
+- `answer_url` is required and must be an absolute `https://` URL (no userinfo,
+  no fragment, no whitespace/control characters, max 500; `http://` only with
+  `ALLOW_INSECURE_WS=true`).
+- `fallback_answer_url` is requested when `answer_url` is unreachable, times
+  out, or returns invalid XML.
+- `hangup_url` defaults to `answer_url` when unset.
+- `answer_method`, `fallback_method`, `hangup_method`, and `message_method` are
+  `POST` (default) or `GET`; `GET` sends the same fields as query parameters.
+- There is no `target_type`, per-application `callback_secret`, `content_type`,
+  `bidirectional`, `keep_call_alive`, `status_callback_*`, `ring_*`, or
+  `extra_headers`. Stream attributes come from the Answer URL response; context
+  travels in the Answer URL query; callbacks are signed with the platform
+  `CALLBACK_SECRET`.
 
 ### 4.2 `media_grants`
 
@@ -231,7 +221,7 @@ Rules:
 media_grants
   id                    uuid primary key
   call_uuid             uuid not null references calls(uuid) on delete cascade
-  application_id        uuid not null references applications(id) on delete cascade
+  application_id        uuid references applications(id) on delete cascade
   route                 varchar(16) not null     -- 'edge'
   uri                   varchar(500) not null
   extra_headers         varchar(1000)
@@ -241,7 +231,7 @@ media_grants
   keep_call_alive       boolean not null default false
   status_callback_url   varchar(500)
   status_callback_method varchar(8)
-  status_callback_secret varchar(256)            -- encrypted; copied from callback_secret
+  status_callback_secret varchar(256)            -- encrypted; platform CALLBACK_SECRET
   expires_at            timestamptz not null
   created_at            timestamptz not null default now()
 ```
@@ -254,7 +244,7 @@ Rules:
 - Redeem checks the call is live; the grant is reusable until expiry so the edge
   can reconnect without re-calling the Answer URL.
 - The id is a random UUID and is the only grant value in the dial string.
-- `status_callback_secret` is the application's callback secret, encrypted at
+- `status_callback_secret` is the platform `CALLBACK_SECRET`, encrypted at
   rest. It is decrypted only in the redeem response so the edge can sign stream
   status callbacks; it never appears in the dial string or logs.
 
@@ -283,49 +273,38 @@ reported_at    timestamptz      -- X-SMS-At from the delivery report
 POST /v1/applications
 {
   "name": "sales-bot",
-  "targetType": "websocket",
 
   // answerUrl is the per-application Answer URL
   "answerUrl": "https://bot.example.com/answer",
   "answerMethod": "POST",                     // optional; POST (default) or GET
 
-  "callbackSecret": "…",                        // required for every application
-  "contentType": "audio/x-mulaw;rate=8000",
-  "bidirectional": true,
-  "keepCallAlive": false,
-  "statusCallbackUrl": "https://bot.example.com/stream-status",
-  "statusCallbackMethod": "POST",
-  "ringUrl": "https://bot.example.com/ring",
-  "ringMethod": "POST",
+  "fallbackAnswerUrl": "https://bot.example.com/fallback",
+  "fallbackMethod": "POST",
   "hangupUrl": "https://bot.example.com/hangup",
   "hangupMethod": "POST",
   "messageUrl": "https://bot.example.com/sms",
   "messageMethod": "POST",
-
-  "webhookUrl": "https://example.com/hooks",
-  "extraHeaders": "customerId=12345,language=es"
+  "enabled": true
 }
 ```
 
 Validation:
 
-- `answerUrl`: for websocket, absolute `https://`, no userinfo, no fragment, no
+- `answerUrl`: absolute `https://`, no userinfo, no fragment, no
   whitespace/control characters, max 500 (`http://` only with
-  `ALLOW_INSECURE_WS=true`); for sip, the `PJSIP/...` dial string.
+  `ALLOW_INSECURE_WS=true`).
+- `fallbackAnswerUrl`, `hangupUrl`, and `messageUrl` use the same
+  URL rules.
 - SSRF is enforced at call time, not only on save: resolve the host and reject
   loopback, private, link-local, multicast, and metadata ranges unless the host
   matches `WS_ALLOWED_HOSTS`. No redirects.
-- `callbackSecret`: **required on create for every application**; 32–128 chars.
-  Stored encrypted; WebSocket create returns it once as `callbackSecret`, never
-  afterwards.
-- On update, `callbackSecret` is optional (rotate it) but **cannot be `null`**.
-- Responses never echo `callbackSecret`; they return `hasCallbackSecret`.
-- `contentType` defaults to and must be `audio/x-mulaw;rate=8000`; L16 is
-  rejected (μ-law only).
-- `bidirectional` and `keepCallAlive` default to `false` (Plivo defaults).
-- `messageUrl`: `https://` (or `http://` with `ALLOW_INSECURE_WS=true`), max 500. Inbound SMS and every outbound delivery-status change are sent there;
-  see §5.2.2.
-- Update validation loads the row and validates the **resulting** combination.
+- There is no `targetType`, `callbackSecret`, `contentType`, `bidirectional`,
+  `keepCallAlive`, `statusCallback*`, `ring*`, or `extraHeaders`. Stream
+  attributes come from the Answer URL response; callbacks are signed with the
+  platform `CALLBACK_SECRET`.
+- `hangupUrl` defaults to `answerUrl` when unset; `enabled` defaults to `true`.
+- `messageUrl`: inbound SMS and every outbound delivery-status change are sent
+  there; see §5.2.2.
 
 ### 5.2 `answerUrl` contract (Plivo-compatible Answer URL)
 
@@ -337,9 +316,6 @@ POST <answerUrl>?ExtraHeaders=customerId%3D12345%2Clanguage%3Des
 Content-Type: application/x-www-form-urlencoded
 X-GSM2SIP-Signature-V3: <base64 HMAC-SHA256>
 X-GSM2SIP-Signature-V3-Nonce: <nonce>
-X-GSM-Call-Id: <call uuid>
-X-GSM-Application-Id: <application uuid>
-X-GSM-Leg: initial | transfer
 
 From=+E164
 To=+E164
@@ -348,46 +324,42 @@ CallUUID=<call uuid>
 Direction=inbound | outbound
 Event=StartApp
 CallStatus=ringing | in-progress
-ALegUUID=<call uuid>                 # Plivo field; transfer also sends it
-ApplicationId=<application uuid>
-Leg=initial | transfer
-PreviousApplicationId=<uuid>         # transfer only
+ALegUUID=<call uuid>                 # Plivo field
+ALegRequestUUID=<call uuid>          # Plivo field (API-initiated outbound)
 ```
 
 - `answerMethod` is `POST` (default) or `GET`; `GET` appends the fields to the
   configured URL and signs the resulting query string.
-- `X-GSM-Call-Id`, `X-GSM-Application-Id`, and `X-GSM-Leg` are informational;
-  the same values also appear in the body/query as `CallUUID`,
-  `ApplicationId`, and `Leg`.
 - `X-GSM2SIP-Signature-V3` is the base64 HMAC-SHA256 of the V3 signing string
-  with the application's `callbackSecret`; see §5.2.1.
+  with the platform `CALLBACK_SECRET`; see §5.2.1.
 - `CallStatus`: `ringing` for inbound before we answer the GSM leg;
   `in-progress` for outbound and transfers.
-- `CallUUID`, `RequestUUID`, `X-GSM-Call-Id`, `ALegUUID`, and `start.callId`
-  are all the **platform call uuid** (`calls.uuid`). They are not a third-party
-  Plivo call uuid; the Plivo names are kept so Plivo-shaped answer servers and
-  bots read the field they expect.
-- `ExtraHeaders`: the current effective value (call DTO override or app
-  default), URL-encoded in the `answerUrl` query string. It is not sent in the
-  form body, so a Plivo-shaped answer server reads it from the query.
+- `CallUUID`, `RequestUUID`, `ALegUUID`, and `ALegRequestUUID` are all the
+  **platform call uuid** (`calls.uuid`). They are not a third-party Plivo call
+  uuid; the Plivo names are kept so Plivo-shaped answer servers and bots read the
+  field they expect.
+- `ExtraHeaders`: the current effective context, URL-encoded in the `answerUrl`
+  query string. It is not sent in the form body, so a Plivo-shaped answer server
+  reads it from the query. Inbound calls have no per-call context, so the
+  parameter is omitted.
 - Unknown fields are ignored by Plivo-shaped servers, so a server written for
   Plivo works with minimal change.
-- One attempt, no retries. Default timeout 5 s (`ANSWER_URL_TIMEOUT_MS`; Plivo
-  uses 15 s), max response 100 KB (Plivo's limit). The endpoint should be fast
-  and idempotent.
-- A transfer reuses `CallUUID` with `Leg=transfer`.
-- Outbound calls already carry `applicationId` (`CreateCallDto.applicationId`,
-  `apps/api/src/modules/calls/dto/calls.dto.ts`), so the request goes to the
-  bound application's `answerUrl`. Vobiz behaves the same
-  when an outbound API call has no inline XML (it falls back to the application's
-  Primary Answer URL); Plivo's Call API instead requires `answer_url` per call.
-  We use the app-level URL for both directions. No per-call `answer_url` field is
-  needed; add a per-call override only if a use case appears.
+- One attempt per URL, no retries. Default timeout 5 s
+  (`ANSWER_URL_TIMEOUT_MS`; Plivo uses 15 s), max response 100 KB (Plivo's
+  limit). The endpoint should be fast and idempotent.
+- If `answerUrl` is unreachable, times out, or returns invalid XML, the
+  application's `fallbackAnswerUrl` is requested with `fallbackMethod`. If that
+  also fails, the call is finalized as `failed` (`hangupSource = answer_url`).
+- Outbound calls carry `answerUrl`/`answerMethod`, `ringUrl`/`ringMethod`,
+  `hangupUrl`/`hangupMethod`, and `extraHeaders`, mirroring Plivo/Vobiz. The
+  service signs with the platform `CALLBACK_SECRET`; there is no
+  `applicationId`, `targetType`, or per-call secret. A transfer still targets an
+  application.
 
 #### 5.2.1 V3 callback signature
 
-Every callback (`answerUrl`, `ringUrl`, `hangupUrl`, stream
-`statusCallbackUrl`, `messageUrl`) carries:
+Every callback (`answerUrl`, `fallbackAnswerUrl`, `hangupUrl`, stream
+`statusCallbackUrl`, `messageUrl`; `ringUrl` on outbound only) carries:
 
 ```
 X-GSM2SIP-Signature-V3: <base64 HMAC-SHA256(secret, payload)>
@@ -411,9 +383,10 @@ JSON. Compare signatures in constant time. The reference implementation is
 `packages/callback-signature` (`signV3`/`v3Payload`), shared by the API and
 ws-edge.
 
-`ringUrl`/`hangupUrl` and `messageUrl` use the same `callbackSecret`. Stream
-status callbacks use the secret copied into the media grant (§4.2, §5.4), which
-is the same value.
+Every callback (`answerUrl`, `fallbackAnswerUrl`, `hangupUrl`, stream
+`statusCallbackUrl`, `messageUrl`) signs with the platform `CALLBACK_SECRET`.
+Stream status callbacks use the secret copied into the media grant (§4.2,
+§5.4), which is the same value. There is no per-application secret.
 
 Response — Plivo XML (preferred) or JSON:
 
@@ -463,19 +436,31 @@ Failure mapping:
 
 - Non-2xx, timeout, unparseable body, invalid URI/contentType, or missing
   `<Stream>`/`uri`: do not originate the app leg; finalize with `cause=38`
-  and `source="answer_url"`. `HangupSource` already includes `"answer_url"`
-  (`apps/api/src/modules/calls/call-status.ts`); `resolveEndStatus()` maps it to
-  `failed`.
+  and `source="answer_url"`. The internal `HangupSource` includes `"answer_url"`
+  (`apps/api/src/modules/calls/call-status.ts`); the callback maps it to
+  `Answer XML`, and `resolveEndStatus()` maps it to `failed`.
 - A transfer whose Answer URL fails keeps the current application running.
+
+Ring and hangup callbacks use the same form/query encoding and V3 signature:
+
+- `ringUrl` (outbound only): `From`, `To`, `RequestUUID`, `CallUUID`,
+  `Direction`, `Event=Ring`, `CallStatus=ringing`, `SessionStart`.
+- `hangupUrl`: the same base fields with `Event=Hangup`, the terminal
+  `CallStatus`, `StartTime`, `AnswerTime`, `EndTime`, `Duration` (talk time in
+  seconds; `0` when unanswered), `BillDuration` (same value),
+  `HangupCauseCode` (Q.850, always set), `HangupCauseName` (Q.850 name, e.g.
+  `NORMAL_CLEARING`), and `HangupSource` (`Caller`, `Callee`, `GSM2SIP`,
+  `API Request`, `Answer XML`, `Error`, `Unknown`). `GSM2SIP` covers
+  platform/app-initiated hangups (the app leg ended the call, or a timeout);
+  `Callee` is only the human on the GSM leg.
 
 #### 5.2.2 SMS callbacks (`messageUrl`)
 
 Uses the same form/query encoding and V3 signature as §5.2.1. `messageUrl` is
-called for every message event of an application; the generic `webhookUrl`
-continues to fire as well.
+called for every message event of an application.
 
 - inbound SMS stored from the gateway: `message.received`
-- outbound `POST /v1/messages` (`applicationId` required, like calls):
+- outbound `POST /v1/messages` (`applicationId` required; SMS still uses an application):
   `message.initiated` (queued), `message.sent`
 - gateway delivery reports: `message.submitted`, `message.delivered`,
   `message.undelivered`, `message.failed`
@@ -506,8 +491,8 @@ ErrorReason=<reason>  # failures only; the gateway's text reason, not a Plivo co
   `X-SMS-Id`, so a duplicate MESSAGE cannot produce a second callback.
 - `Status` mirrors Plivo's values; `message.sent` is `sent` even though the
   stored row remains `queued` until a gateway report arrives.
-- Fire-and-forget with a 5 s timeout and 3 attempts; without `callbackSecret`
-  the callback is sent unsigned.
+- Fire-and-forget with a 5 s timeout and 3 attempts; signed with the platform
+  `CALLBACK_SECRET`.
 
 ### 5.3 Plivo wire contract (edge → bot)
 
@@ -579,9 +564,10 @@ Bot → edge:
 internal `key1=value1,key2=value2` string converted to `key1=value1;key2=value2`.
 
 Identifiers: `start.callId` is the platform call uuid (`calls.uuid`), not a Plivo
-call uuid. `start.accountId` is the application uuid. `streamId` is generated by
-the edge per media connection and is the same on every event for that connection;
-it changes on reconnect.
+call uuid. `start.accountId` is the application uuid for inbound/transfer calls
+and an empty string for outbound calls (no application row). `streamId` is
+generated by the edge per media connection and is the same on every event for
+that connection; it changes on reconnect.
 
 Codec mapping:
 
@@ -617,7 +603,7 @@ x-edge-token: <MEDIA_EDGE_TOKEN>
 
 200 {
   "callId": "<uuid>",
-  "applicationId": "<uuid>",
+  "applicationId": "<uuid>" | null,
   "uri": "wss://…",
   "extraHeaders": "…",
   "contentType": "audio/x-mulaw;rate=8000",
@@ -713,14 +699,13 @@ Notes:
 
 The implementation keeps this behavior.
 
-| Source              | Location                                                                 | Behaviour                                      |
-| ------------------- | ------------------------------------------------------------------------ | ---------------------------------------------- |
-| Per-call override   | `CreateCallDto.extraHeaders` (`apps/api/src/modules/calls/dto/calls.dto.ts`) | Applies to this call only                      |
-| Application default | `applications.extra_headers` (`packages/database/src/schema/application.entity.ts`) | Fallback; always used for inbound              |
-| Merge               | `CallsService.create()` (`apps/api/src/modules/calls/calls.service.ts`)  | `normalizeExtraHeaders(dto.extraHeaders) ?? app.extraHeaders` |
-| Dial                | `buildAppDial()` (`apps/api/src/modules/calls/dial-string.ts`)           | Emitted as `v(...,extraHeaders=…)`             |
-| Inbound             | `CallEventsService.inbound()` (`apps/api/src/modules/calls/call-events.service.ts`) | `app.extraHeaders`                             |
-| Transfer            | `CallsService.transfer()` (`apps/api/src/modules/calls/calls.service.ts`) | Target application's value                     |
+| Source            | Location                                                                            | Behaviour                                 |
+| ----------------- | ----------------------------------------------------------------------------------- | ----------------------------------------- |
+| Per-call override | `CreateCallDto.extraHeaders` (`apps/api/src/modules/calls/dto/calls.dto.ts`)        | Applies to this call only                 |
+| Merge             | `CallsService.create()` (`apps/api/src/modules/calls/calls.service.ts`)             | `normalizeExtraHeaders(dto.extraHeaders)` |
+| Dial              | `buildAppDial()` (`apps/api/src/modules/calls/dial-string.ts`)                      | Emitted as `v(...,extraHeaders=…)`        |
+| Inbound           | `CallEventsService.inbound()` (`apps/api/src/modules/calls/call-events.service.ts`) | None; inbound has no per-call context     |
+| Transfer          | `CallsService.transfer()` (`apps/api/src/modules/calls/calls.service.ts`)           | None                                      |
 
 Rules:
 
@@ -730,10 +715,19 @@ Rules:
 - Keys: `[A-Za-z0-9_.-]+`. Values must not contain `,`, `=`, or `;`. Max 512
   characters (matches Plivo's `<Stream extraHeaders>` limit). Reject control
   characters.
-- Do not put `direction` in the application's static `extraHeaders`; it is a
-  top-level dial parameter in `buildAppDial()` (`apps/api/src/modules/calls/dial-string.ts`).
-- Precedence: **answer response > call DTO > application default** (replace, not
-  merge).
+- Do not put `direction` in `extraHeaders`; it is a top-level dial parameter in
+  `buildAppDial()` (`apps/api/src/modules/calls/dial-string.ts`).
+- Precedence: **answer response > call DTO** (replace, not merge).
+
+### 6.1 Per-call callback overrides
+
+`CreateCallDto` carries `answerUrl`/`answerMethod`, `ringUrl`/`ringMethod`,
+`hangupUrl`/`hangupMethod`, and `extraHeaders`, mirroring Plivo/Vobiz. The
+service signs with the platform `CALLBACK_SECRET`; there is no `applicationId`
+or per-call secret. `CallMediaFactory`
+(`apps/api/src/modules/calls/call-media.ts`) builds the session media; inbound
+calls and transfers build it from the bound application. The per-call
+`answerUrl`/`ringUrl`/`hangupUrl` callbacks are the only notification path.
 
 `v()` encoding fix:
 
@@ -888,7 +882,7 @@ Audio framing:
 
 - Bot WS open → `started` callback.
 - Bot WS closes normally (`1000`) → `stopped` callback (`StatusReason:
-  "completed"`, `Duration` in seconds), and the Asterisk leg is closed. This is
+"completed"`, `Duration` in seconds), and the Asterisk leg is closed. This is
   how a bot ends the call, whatever framework it uses.
 - Bot WS connection fails → `failed` callback (`StatusReason:
 "connection_failed"`), then close the Asterisk WS unless `keepCallAlive=true`.
@@ -907,12 +901,14 @@ Audio framing:
   `StreamID`, `Event`, `Timestamp`, `From`, `To`, `Direction`, plus
   `StatusReason` on `failed` and `Duration` on `stopped`/`failed`. They carry
   the V3 signature headers (§5.2.1), signed with the secret from the grant.
-- `ringUrl`/`hangupUrl` use their own method fields, a 5 s timeout, and up to
-  3 attempts with backoff; a 4xx other than 408/429 is not retried. Both send
-  `From`, `To`, `RequestUUID`, `CallUUID`, `Direction`, `Event`, and
-  `CallStatus`; ring adds `Event=Ring` and `SessionStart`, hangup adds
-  `Event=Hangup`, `StartTime`, `AnswerTime`, and `EndTime`. They carry the same
-  V3 signature headers, signed with `callbackSecret`.
+- `hangupUrl` uses its own method field, a 5 s timeout, and up to 3 attempts
+  with backoff; a 4xx other than 408/429 is not retried. It sends `From`, `To`,
+  `RequestUUID`, `CallUUID`, `Direction`, `Event=Hangup`, `CallStatus`,
+  `StartTime`, `AnswerTime`, `EndTime`, `Duration`, `BillDuration`,
+  `HangupCauseCode`, `HangupCauseName`, and `HangupSource` (§5.2.1). Outbound
+  calls also have `ringUrl` (`Event=Ring`, `SessionStart`); inbound calls do not
+  (Plivo/Vobiz have no inbound ring URL). Both carry the same V3 signature
+  headers, signed with the platform `CALLBACK_SECRET`.
 
 ### 8.6 Limits
 
@@ -998,6 +994,7 @@ MEDIA_EDGE_PASSWORD=change-me-edge
 MEDIA_EDGE_TOKEN=change-me-internal
 MEDIA_EDGE_HEALTH_URL=http://ws-edge:8080/health
 WS_CREDENTIAL_KEY=base64-32-bytes
+CALLBACK_SECRET=change-me-callback-secret-32-bytes
 WS_ALLOWED_HOSTS=bot.example.com,host.docker.internal
 ALLOW_INSECURE_WS=false
 ANSWER_URL_TIMEOUT_MS=5000
@@ -1047,8 +1044,8 @@ policy to the `answerUrl` host and the Answer response URI:
 
 ### 10.3 Secrets and grants
 
-- Encrypt `callbackSecret` with AES-256-GCM using
-  `WS_CREDENTIAL_KEY`; store `v1:<iv>:<tag>:<ciphertext>`.
+- Encrypt the platform `CALLBACK_SECRET` copy in the media grant with
+  AES-256-GCM using `WS_CREDENTIAL_KEY`; store `v1:<iv>:<tag>:<ciphertext>`.
 - Decrypt only inside the API (grant redemption). Never return secrets from
   public endpoints.
 - Grants are random, call-scoped, deleted on finalize with a 12 h safety
@@ -1082,13 +1079,10 @@ policy to the `answerUrl` host and the Answer response URI:
 
 ## 12. SIP applications
 
-`targetType: "sip"` remains a supported target:
-
-- `PJSIP/2000` softphone / local test endpoint
-- `PJSIP/+15550100@trunk` external SIP target
-
-SIP applications use the PJSIP dial string directly; no edge or media grant is
-involved.
+Not supported. There is no `targetType` and no PJSIP dial-string application:
+the Answer URL must return a `<Response><Stream>` document, and the media leg
+is always the edge WebSocket. A SIP target would be expressed in the Answer
+URL's XML in a full Plivo/Vobiz engine, which this service does not implement.
 
 ## 13. Tests
 
@@ -1111,11 +1105,11 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 - Answer URL: form/query body and V3 signature; `ExtraHeaders` in the query;
   Plivo field names; XML and JSON parsing; DTD/XXE rejection; timeout; 100 KB
   cap; missing `<Stream>`; invalid `contentType`.
-- Header merge: response > DTO > app; `;` ↔ `,`; invalid keys/values rejected.
+- Header merge: response > DTO; `;` ↔ `,`; invalid keys/values rejected.
 - Codec: bare and parameterised μ-law accepted; L16 rejected.
 - SSRF: `ipaddr.js` ranges, IPv4-mapped, NAT64, 6to4, zone IDs.
-- `callbackSecret`: create requires it for every application; update cannot
-  clear it.
+- Application: `answerUrl` is required; `fallbackAnswerUrl`, `hangupUrl`, and
+  `messageUrl` are validated URLs; no per-app secret.
 - Grants: create, redeem, wrong `callId`, expiry, call-not-live, encryption.
 - Messages: `X-SMS-Received` → `createdAt`; parts/encoding measured at send;
   report fields (`smsc`, `smscStatus`, `encoding`, `reportedAt`).
@@ -1140,8 +1134,8 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 - Plivo XML response is accepted; `extraHeaders` is converted and forwarded.
 - A `PlivoFrameSerializer` bot receives `start`/`media` and its `playAudio` is
   heard by the fake ARI side.
-- Per-call `extraHeaders` override reaches the dial string; inbound uses the app
-  default; transfer uses the target app.
+- Per-call `extraHeaders` override reaches the dial string; inbound and
+  transfers have no per-call context.
 - Transfer to an `answerUrl` app creates a new grant.
 - Deleting/disabling an app stops edge resolution for new calls; in-flight
   relays continue.
@@ -1166,64 +1160,64 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 
 ## 14. Risks and limits
 
-| Risk                                                 | Mitigation                                                                                          |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| SSRF from `answerUrl` or resolved URI                | `ipaddr.js` range checks, call-time DNS, allowlist, no redirects                                    |
-| Credentials at rest                                  | AES-256-GCM with `WS_CREDENTIAL_KEY`; write-only API fields                                         |
-| Answer server latency                                | 5 s timeout, resolve before originate, fail the call cleanly                                        |
-| Edge is a new SPOF                                   | Local edge, health checks, multiple replicas behind a TCP LB                                        |
-| Plivo translation CPU/latency                        | JSON + base64 only, no transcoding; keep edge near Asterisk; 20 ms frames                           |
-| Base64 overhead (~33%)                               | 160 B μ-law → ~214 B payload; well under 65500; ~50 events/s per call                              |
-| `PlivoFrameSerializer` auto hang-up calls Plivo REST | Document `auto_hang_up=False`; closing the socket ends the call                                     |
-| `sendDTMF` needs ARI                                 | API internal endpoint; keep ARI creds out of the edge                                               |
-| `clearAudio` cannot flush Asterisk's queued frames   | Best effort; ≤1 frame (20 ms) may still play                                                        |
-| `keepCallAlive` semantics                            | Normal close (1000/1001) ends the call; abnormal close keeps a 30 s reattach window                 |
-| L16                                                  | Not supported; μ-law is the only codec                                                              |
-| Asterisk 22.10.1 lacks ping/proxy/write_timeout      | Bump to 22.12+/23 later and re-verify                                                               |
+| Risk                                                 | Mitigation                                                                          |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| SSRF from `answerUrl` or resolved URI                | `ipaddr.js` range checks, call-time DNS, allowlist, no redirects                    |
+| Credentials at rest                                  | AES-256-GCM with `WS_CREDENTIAL_KEY`; write-only API fields                         |
+| Answer server latency                                | 5 s timeout, resolve before originate, fail the call cleanly                        |
+| Edge is a new SPOF                                   | Local edge, health checks, multiple replicas behind a TCP LB                        |
+| Plivo translation CPU/latency                        | JSON + base64 only, no transcoding; keep edge near Asterisk; 20 ms frames           |
+| Base64 overhead (~33%)                               | 160 B μ-law → ~214 B payload; well under 65500; ~50 events/s per call               |
+| `PlivoFrameSerializer` auto hang-up calls Plivo REST | Document `auto_hang_up=False`; closing the socket ends the call                     |
+| `sendDTMF` needs ARI                                 | API internal endpoint; keep ARI creds out of the edge                               |
+| `clearAudio` cannot flush Asterisk's queued frames   | Best effort; ≤1 frame (20 ms) may still play                                        |
+| `keepCallAlive` semantics                            | Normal close (1000/1001) ends the call; abnormal close keeps a 30 s reattach window |
+| L16                                                  | Not supported; μ-law is the only codec                                              |
+| Asterisk 22.10.1 lacks ping/proxy/write_timeout      | Bump to 22.12+/23 later and re-verify                                               |
 
 ## 15. File map
 
-| File | Responsibility |
-| --- | --- |
-| `packages/database/src/schema/application.entity.ts` | Application fields, callback URLs/methods, encrypted `callback_secret` |
-| `packages/database/src/schema/media-grant.entity.ts` | Grant table; `codec` check is `ulaw` only |
-| `packages/database/src/schema/message.entity.ts` | Message fidelity fields (`encoding`, `smsc`, `smsc_status`, `reported_at`) |
-| `packages/database/migrations/` | `0013` gateway digest, `0014` drop `md5_cred`, `0015` message fidelity, `0016` media codec |
-| `apps/api/src/modules/applications/dto/applications.dto.ts` | Application validation; `callbackSecret` required |
-| `apps/api/src/modules/applications/applications.service.ts` | Create/update, secret encryption, callback field mapping |
-| `apps/api/src/modules/callbacks/callback-types.ts` | Shared callback types |
-| `apps/api/src/modules/callbacks/callback-format.ts` | `callbackTime`, `encodeCallbackParams` |
-| `apps/api/src/modules/callbacks/callback-signer.ts` | Secret decrypt + V3 signing |
-| `apps/api/src/modules/callbacks/callbacks.service.ts` | Answer request, notify, delivery/retry |
-| `apps/api/src/modules/callbacks/callbacks.module.ts` | Named `callbacks` HTTP client; exports signer/service |
-| `apps/api/src/modules/calls/call-origination.service.ts` | `originateAppLeg()` (resolve + grant + ARI originate) |
-| `apps/api/src/modules/calls/call-lifecycle.service.ts` | State machine, watchdog, finalize, graceful drain |
-| `apps/api/src/modules/calls/call-callbacks.service.ts` | Ring/hangup form callbacks |
-| `apps/api/src/modules/calls/call-sweeper.service.ts` | Boot + cron orphan sweeps |
-| `apps/api/src/modules/calls/call-events.service.ts` | ARI events; `source=answer_url` on resolution failure |
-| `apps/api/src/modules/calls/calls.service.ts` | Create/transfer/hangup; per-call `extraHeaders` |
-| `apps/api/src/modules/calls/dial-string.ts` | `WebSocket/edge` dial string, μ-law, Asterisk-safe encoder |
-| `apps/api/src/modules/calls/answer-url.service.ts` | Answer URL resolution |
-| `apps/api/src/modules/calls/answer.ts` | Safe `<Stream>`/JSON parsing, no XXE |
-| `apps/api/src/modules/messages/messages.service.ts` | Send/get/list + shared enqueue/callback helpers |
-| `apps/api/src/modules/messages/message-events.service.ts` | Announcements, delivery reports, inbound SMS |
-| `apps/api/src/modules/messages/message-sweeper.service.ts` | Stale queued SMS sweep |
-| `apps/api/src/modules/messages/message-callback.ts` | Plivo-style SMS callback payload |
-| `apps/api/src/modules/media-grants/*` | Grant create/redeem/cleanup |
-| `apps/api/src/common/logging/*` | `X-Request-Id`, JSON logger |
-| `packages/telephony-common/src/safe-url.ts` | `ipaddr.js` SSRF checks |
-| `apps/ws-edge/src/relay.ts` | Media relay + Plivo adapter |
-| `apps/ws-edge/src/grants.ts` | Grant redeem/cache |
-| `apps/ws-edge/src/http.ts` | HTTP server, upgrade, health, shutdown |
-| `apps/ws-edge/src/log.ts` | Edge logging |
-| `apps/ws-edge/src/index.ts` | Bootstrap only |
-| `asterisk/conf/websocket_client.conf` | `[edge]` section |
-| `asterisk/entrypoint.sh` | `MEDIA_EDGE_*` env allowlist |
-| `docker-compose.yml` | `api`, `ws-edge`, `asterisk`, `postgres`, `db-migrate` |
-| `.env.example` | `MEDIA_EDGE_*`, `WS_CREDENTIAL_KEY`, `WS_ALLOWED_HOSTS`, `ALLOW_INSECURE_WS`, `ANSWER_URL_TIMEOUT_MS`, `LOG_JSON` |
-| `apps/api/test/unit.spec.ts` | Encoder, validation, merge, grants, adapter, SSRF, messages, drain |
-| `apps/api/test/flow.e2e-spec.ts` | Routes, `answerUrl`, grants, Plivo round-trip |
-| `README.md`, `PLAN.md` | Architecture, edge, Plivo parity, operations |
+| File                                                        | Responsibility                                                                                                                                                                                                 |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/database/src/schema/application.entity.ts`        | Application fields, callback URLs/methods                                                                                                                                                                      |
+| `packages/database/src/schema/media-grant.entity.ts`        | Grant table; `codec` check is `ulaw` only                                                                                                                                                                      |
+| `packages/database/src/schema/message.entity.ts`            | Message fidelity fields (`encoding`, `smsc`, `smsc_status`, `reported_at`)                                                                                                                                     |
+| `packages/database/migrations/`                             | `0013` gateway digest, `0014` drop `md5_cred`, `0015` message fidelity, `0016` media codec, `0019` callback defaults, `0020` fallback columns, `0021` Plivo/Vobiz application shape, `0022` drop `webhook_url` |
+| `apps/api/src/modules/applications/dto/applications.dto.ts` | Application validation; `answerUrl` required                                                                                                                                                                   |
+| `apps/api/src/modules/applications/applications.service.ts` | Create/update, callback field mapping                                                                                                                                                                          |
+| `apps/api/src/modules/callbacks/callback-types.ts`          | Shared callback types                                                                                                                                                                                          |
+| `apps/api/src/modules/callbacks/callback-format.ts`         | `callbackTime`, `encodeCallbackParams`                                                                                                                                                                         |
+| `apps/api/src/modules/callbacks/callback-signer.ts`         | V3 signing                                                                                                                                                                                                     |
+| `apps/api/src/modules/callbacks/callbacks.service.ts`       | Answer request, notify, delivery/retry                                                                                                                                                                         |
+| `apps/api/src/modules/callbacks/callbacks.module.ts`        | Named `callbacks` HTTP client; exports signer/service                                                                                                                                                          |
+| `apps/api/src/modules/calls/call-origination.service.ts`    | `originateAppLeg()` (resolve + grant + ARI originate)                                                                                                                                                          |
+| `apps/api/src/modules/calls/call-lifecycle.service.ts`      | State machine, watchdog, finalize, graceful drain                                                                                                                                                              |
+| `apps/api/src/modules/calls/call-callbacks.service.ts`      | Ring/hangup form callbacks                                                                                                                                                                                     |
+| `apps/api/src/modules/calls/call-sweeper.service.ts`        | Boot + cron orphan sweeps                                                                                                                                                                                      |
+| `apps/api/src/modules/calls/call-events.service.ts`         | ARI events; `source=answer_url` on resolution failure                                                                                                                                                          |
+| `apps/api/src/modules/calls/calls.service.ts`               | Create/transfer/hangup; outbound media per call                                                                                                                                                                |
+| `apps/api/src/modules/calls/dial-string.ts`                 | `WebSocket/edge` dial string, μ-law, Asterisk-safe encoder                                                                                                                                                     |
+| `apps/api/src/modules/calls/answer-url.service.ts`          | Answer URL resolution                                                                                                                                                                                          |
+| `apps/api/src/modules/calls/answer.ts`                      | Safe `<Stream>`/JSON parsing, no XXE                                                                                                                                                                           |
+| `apps/api/src/modules/messages/messages.service.ts`         | Send/get/list + callback helpers                                                                                                                                                                               |
+| `apps/api/src/modules/messages/message-events.service.ts`   | Announcements, delivery reports, inbound SMS                                                                                                                                                                   |
+| `apps/api/src/modules/messages/message-sweeper.service.ts`  | Stale queued SMS sweep                                                                                                                                                                                         |
+| `apps/api/src/modules/messages/message-callback.ts`         | Plivo-style SMS callback payload                                                                                                                                                                               |
+| `apps/api/src/modules/media-grants/*`                       | Grant create/redeem/cleanup                                                                                                                                                                                    |
+| `apps/api/src/common/logging/*`                             | `X-Request-Id`, JSON logger                                                                                                                                                                                    |
+| `packages/telephony-common/src/safe-url.ts`                 | `ipaddr.js` SSRF checks                                                                                                                                                                                        |
+| `apps/ws-edge/src/relay.ts`                                 | Media relay + Plivo adapter                                                                                                                                                                                    |
+| `apps/ws-edge/src/grants.ts`                                | Grant redeem/cache                                                                                                                                                                                             |
+| `apps/ws-edge/src/http.ts`                                  | HTTP server, upgrade, health, shutdown                                                                                                                                                                         |
+| `apps/ws-edge/src/log.ts`                                   | Edge logging                                                                                                                                                                                                   |
+| `apps/ws-edge/src/index.ts`                                 | Bootstrap only                                                                                                                                                                                                 |
+| `asterisk/conf/websocket_client.conf`                       | `[edge]` section                                                                                                                                                                                               |
+| `asterisk/entrypoint.sh`                                    | `MEDIA_EDGE_*` env allowlist                                                                                                                                                                                   |
+| `docker-compose.yml`                                        | `api`, `ws-edge`, `asterisk`, `postgres`, `db-migrate`                                                                                                                                                         |
+| `.env.example`                                              | `MEDIA_EDGE_*`, `WS_CREDENTIAL_KEY`, `CALLBACK_SECRET`, `WS_ALLOWED_HOSTS`, `ALLOW_INSECURE_WS`, `ANSWER_URL_TIMEOUT_MS`, `LOG_JSON`                                                                           |
+| `apps/api/test/unit.spec.ts`                                | Encoder, validation, merge, grants, adapter, SSRF, messages, drain                                                                                                                                             |
+| `apps/api/test/flow.e2e-spec.ts`                            | Routes, `answerUrl`, grants, Plivo round-trip                                                                                                                                                                  |
+| `README.md`, `PLAN.md`                                      | Architecture, edge, Plivo parity, operations                                                                                                                                                                   |
 
 ## 16. References
 

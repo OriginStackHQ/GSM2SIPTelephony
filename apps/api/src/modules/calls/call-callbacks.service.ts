@@ -4,6 +4,11 @@ import {
   CallbacksService,
   callbackTime,
 } from "../callbacks/callbacks.service.js";
+import {
+  hangupCauseName,
+  hangupSourceName,
+  type HangupSource,
+} from "./call-status.js";
 import { CallSession } from "./call-sessions.js";
 
 /** Form/query callbacks for call lifecycle transitions. */
@@ -11,11 +16,11 @@ import { CallSession } from "./call-sessions.js";
 export class CallCallbacksService {
   constructor(private readonly callbacks: CallbacksService) {}
 
-  /** Ring callback: form/query parameters. */
+  /** Ring callback (outbound only; inbound calls have no ring URL). */
   ring(s: CallSession, call: Call) {
     this.callbacks.notify(
-      s.application,
-      { url: s.application.ringUrl, method: s.application.ringMethod },
+      s.media.callbackSecret,
+      { url: s.media.ringUrl, method: s.media.ringMethod },
       {
         ...this.callbacks.base(
           {
@@ -33,11 +38,20 @@ export class CallCallbacksService {
     );
   }
 
-  /** Hangup callback: form/query parameters. */
+  /** Hangup callback: form/query parameters, callback field names. */
   hangup(s: CallSession, call: Call) {
+    const duration =
+      call.answeredAt && call.endedAt
+        ? Math.max(
+            0,
+            Math.round(
+              (call.endedAt.getTime() - call.answeredAt.getTime()) / 1000,
+            ),
+          )
+        : 0;
     this.callbacks.notify(
-      s.application,
-      { url: s.application.hangupUrl, method: s.application.hangupMethod },
+      s.media.callbackSecret,
+      { url: s.media.hangupUrl, method: s.media.hangupMethod },
       {
         ...this.callbacks.base(
           {
@@ -52,6 +66,14 @@ export class CallCallbacksService {
         StartTime: callbackTime(call.startedAt),
         AnswerTime: callbackTime(call.answeredAt),
         EndTime: callbackTime(call.endedAt),
+        Duration: duration,
+        BillDuration: duration,
+        HangupCauseCode: call.hangupCause,
+        HangupCauseName: hangupCauseName(call.hangupCause),
+        HangupSource: hangupSourceName(
+          call.hangupSource as HangupSource | null,
+          call.direction,
+        ),
       },
       "hangup_url",
     );

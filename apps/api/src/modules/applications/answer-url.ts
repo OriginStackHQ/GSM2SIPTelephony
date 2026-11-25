@@ -1,23 +1,29 @@
-import type { TargetType } from "@gsm2sip-telephony/database";
-
 export interface UrlPolicy {
   /** `ALLOW_INSECURE_WS`: permit ws:// and http:// (local development only). */
   allowInsecure?: boolean;
 }
 
+/**
+ * The DTO schemas are built at module load, before ConfigService exists. The
+ * service sets the validated policy at startup; the default is production-safe.
+ */
+let allowInsecure = false;
+
+export function setUrlPolicy(policy: UrlPolicy): void {
+  allowInsecure = Boolean(policy.allowInsecure);
+}
+
+export function urlPolicy(): UrlPolicy {
+  return { allowInsecure };
+}
+
 const CONTROL = /[\s\u0000-\u001f\u007f]/;
-const SIP_DIAL = /^PJSIP\/\S+$/;
 
 /** Human-readable reason an answerUrl is invalid, or `null` when it is valid. */
 export function answerUrlProblem(
-  type: TargetType,
   uri: string,
   policy: UrlPolicy = {},
 ): string | null {
-  if (type === "sip")
-    return SIP_DIAL.test(uri)
-      ? null
-      : "answerUrl must be a PJSIP dial string, e.g. PJSIP/2000";
   return urlProblem(uri, policy, "answerUrl");
 }
 
