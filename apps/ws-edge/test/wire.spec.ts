@@ -142,6 +142,13 @@ describe("target events", () => {
     });
   });
 
+  it("caps checkpoint names so the MARK command fits Asterisk's 128-byte TEXT frame", () => {
+    const long = "x".repeat(200);
+    expect(
+      parseTargetEvent(JSON.stringify({ event: "checkpoint", name: long })),
+    ).toEqual({ type: "checkpoint", name: "x".repeat(64) });
+  });
+
   it("returns null for non-JSON frames", () => {
     expect(parseTargetEvent("hello")).toBeNull();
   });

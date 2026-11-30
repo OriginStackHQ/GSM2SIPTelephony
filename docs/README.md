@@ -422,7 +422,9 @@ Rules:
 - Used attributes: `extraHeaders`, `contentType`, `bidirectional`,
   `keepCallAlive`, `statusCallbackUrl`, `statusCallbackMethod`. `bidirectional`
   defaults `false`, `keepCallAlive` defaults `false`, `contentType` defaults
-  `audio/x-mulaw;rate=8000` — same as Plivo.
+  `audio/x-mulaw;rate=8000` (a deliberate deviation: Plivo's `<Stream>` default
+  is `audio/x-l16;rate=8000`, which is not supported here — a
+  Plivo-compatible answer must set μ-law explicitly).
 - `contentType` must be `audio/x-mulaw;rate=8000`; L16 is rejected. Only μ-law
   is supported.
 - JSON response fields override the application defaults for this call only.
@@ -546,12 +548,12 @@ The edge presents exactly this to the bot.
 
 Bot → edge:
 
-| Event        | Edge action                                                                                                                                                                                                                     |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `playAudio`  | `media.contentType`, `media.sampleRate`, `media.payload` (base64). The stock serializer sends the bare `audio/x-mulaw`; accept it with `sampleRate=8000`, decode → binary frames to Asterisk. Reject a mismatched rate or type. |
-| `clearAudio` | Send `FLUSH_MEDIA` to Asterisk, drop the edge's queued audio, reply `clearedAudio`. Best effort: a frame already in flight may still play.                                                                                      |
-| `checkpoint` | Flush buffered audio (`STOP_MEDIA_BUFFERING`), then `MARK_MEDIA` with `correlation_id=name`. On `MEDIA_MARK_PROCESSED`, send `playedStream` with `name`.                                                                        |
-| `sendDTMF`   | `{"event":"sendDTMF","dtmf":"1234#"}` (`dtmf` is the digit string) → API internal `POST /internal/calls/{callId}/dtmf` → ARI `POST /channels/{gsmChannelId}/dtmf`.                                                              |
+| Event        | Edge action                                                                                                                                                                                                                                                          |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `playAudio`  | `media.contentType`, `media.sampleRate`, `media.payload` (base64). The stock serializer sends the bare `audio/x-mulaw`; accept it with `sampleRate=8000`, decode → binary frames to Asterisk. Reject a mismatched rate or type.                                      |
+| `clearAudio` | Send `FLUSH_MEDIA` to Asterisk, clear the edge's `paused`/`playing` state and queued audio, reply `clearedAudio`. Best effort: a frame already in flight may still play.                                                                                             |
+| `checkpoint` | Flush buffered audio (`STOP_MEDIA_BUFFERING`), then `MARK_MEDIA` with `correlation_id=name` (names are capped to at most 64 characters and within Asterisk's 128-byte TEXT frame, so both commands fit). On `MEDIA_MARK_PROCESSED`, send `playedStream` with `name`. |
+| `sendDTMF`   | `{"event":"sendDTMF","dtmf":"1234#"}` (`dtmf` is the digit string) → API internal `POST /internal/calls/{callId}/dtmf` → ARI `POST /channels/{gsmChannelId}/dtmf`.                                                                                                   |
 
 `clearedAudio` / `playedStream`:
 
@@ -702,7 +704,7 @@ The implementation keeps this behavior.
 | Source            | Location                                                                            | Behaviour                                 |
 | ----------------- | ----------------------------------------------------------------------------------- | ----------------------------------------- |
 | Per-call override | `CreateCallDto.extraHeaders` (`apps/api/src/modules/calls/dto/calls.dto.ts`)        | Applies to this call only                 |
-| Merge             | `CallsService.create()` (`apps/api/src/modules/calls/calls.service.ts`)             | `normalizeExtraHeaders(dto.extraHeaders)` |
+| Merge             | `CallMediaFactory.fromOutbound()` (`apps/api/src/modules/calls/call-media.ts`)      | `normalizeExtraHeaders(dto.extraHeaders)` |
 | Dial              | `buildAppDial()` (`apps/api/src/modules/calls/dial-string.ts`)                      | Emitted as `v(...,extraHeaders=…)`        |
 | Inbound           | `CallEventsService.inbound()` (`apps/api/src/modules/calls/call-events.service.ts`) | None; inbound has no per-call context     |
 | Transfer          | `CallsService.transfer()` (`apps/api/src/modules/calls/calls.service.ts`)           | None                                      |
@@ -865,7 +867,9 @@ Bot → Asterisk (JSON, because the dial sets `f(json)`):
     multiple);
   - respect `MEDIA_XOFF`/`MEDIA_XON` with a bounded outbound queue
     (e.g. 2 s); on overflow drop oldest and increment a metric.
-- `clearAudio`: send `FLUSH_MEDIA`, drop the edge queue, reply `clearedAudio`.
+- `clearAudio`: send `FLUSH_MEDIA` (it clears Asterisk's queue and bulk state but
+  emits no `MEDIA_XON`), clear the edge's `paused`/`playing` state and queue,
+  reply `clearedAudio`.
 - `checkpoint`: `STOP_MEDIA_BUFFERING` (flush the partial frame), then
   `MARK_MEDIA` with `correlation_id=name`; the next `playAudio` re-arms
   buffering.
@@ -912,7 +916,7 @@ Audio framing:
 
 ### 8.6 Limits
 
-- Max message 65535 bytes (Asterisk closes the socket above this; the edge caps at 65500).
+- Max message 65500 bytes (chan_websocket: exceeding it closes the WebSocket and hangs up the call; the edge caps at the same 65500).
 - Bounded buffers with pause/resume backpressure; never unbounded queueing.
 - Connect timeout 3 s; no short idle timeout (silence is normal).
 - Respond to Asterisk pings; optional pings to the bot.
@@ -1234,7 +1238,7 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
   https://docs.pipecat.ai/pipecat/telephony/plivo-websockets
 - Pipecat FastAPI WebSocket transport:
   https://docs.pipecat.ai/api-reference/server/services/transport/fastapi-websocket
-- Asterisk WebSocket channel (`v()`, `DTMF_END`, `MARK_MEDIA`, 65535 B):
+- Asterisk WebSocket channel (`v()`, `DTMF_END`, `MARK_MEDIA`, 65500 B):
   https://docs.asterisk.org/Configuration/Channel-Drivers/WebSocket/
 - `res_websocket_client` options:
   https://docs.asterisk.org/Latest_API/API_Documentation/Module_Configuration/res_websocket_client/

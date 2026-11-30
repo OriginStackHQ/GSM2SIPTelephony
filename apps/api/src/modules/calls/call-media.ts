@@ -3,6 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import type { Application } from "@gsm2sip-telephony/database";
 import { AppConfig } from "../../config/configuration.js";
 import type { CallbackMethod } from "../callbacks/callback-types.js";
+import { normalizeExtraHeaders } from "./extra-headers.js";
 
 /**
  * The media configuration for one call. Outbound calls build it from the
@@ -89,7 +90,8 @@ export class CallMediaFactory {
       messageUrl: null,
       messageMethod: "POST",
       callbackSecret: this.callbackSecret,
-      extraHeaders: input.extraHeaders ?? null,
+      // Canonical internal form: the DTO accepts the `;`-separated wire form too.
+      extraHeaders: normalizeExtraHeaders(input.extraHeaders),
       ringUrl: input.ringUrl ?? null,
       ringMethod: input.ringMethod ?? "POST",
     };

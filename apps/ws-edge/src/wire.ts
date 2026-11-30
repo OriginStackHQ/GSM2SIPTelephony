@@ -123,6 +123,29 @@ export type TargetEvent =
   | { type: "hangup" }
   | { type: "unknown"; name: string };
 
+/** chan_websocket drops TEXT frames over 128 bytes; keep the STOP/MARK commands within it. */
+export const MAX_CORRELATION = 64;
+const MAX_CONTROL_FRAME_BYTES = 128;
+const STOP_COMMAND = "STOP_MEDIA_BUFFERING";
+
+/** Largest prefix of `raw` whose STOP_MEDIA_BUFFERING command fits the 128-byte frame. */
+function capCorrelation(raw: string): string {
+  let name = "";
+  let chars = 0;
+  for (const ch of raw) {
+    if (chars >= MAX_CORRELATION) break;
+    const next = name + ch;
+    const frame = JSON.stringify({
+      command: STOP_COMMAND,
+      correlation_id: next,
+    });
+    if (Buffer.byteLength(frame) > MAX_CONTROL_FRAME_BYTES) break;
+    name = next;
+    chars++;
+  }
+  return name;
+}
+
 /** Parse a target text frame (wire JSON). Unknown events are ignored by the relay. */
 export function parseTargetEvent(raw: string): TargetEvent | null {
   let msg: Record<string, unknown>;
@@ -148,7 +171,8 @@ export function parseTargetEvent(raw: string): TargetEvent | null {
     case "checkpoint":
       return {
         type: "checkpoint",
-        name: typeof msg.name === "string" ? msg.name : undefined,
+        name:
+          typeof msg.name === "string" ? capCorrelation(msg.name) : undefined,
       };
     case "senddtmf": {
       const digits =

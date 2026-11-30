@@ -42,6 +42,30 @@ export class Relay {
   private outbound: { at: number; data: Buffer }[] = [];
   private reattachTimer?: NodeJS.Timeout;
 
+  // Bound once so a replaced socket's handlers can be detached.
+  private readonly onAsteriskMessage = (data: RawData, isBinary: boolean) =>
+    this.fromAsterisk(data, isBinary);
+  private readonly onAsteriskError = (e: Error) =>
+    log(`asterisk error for ${this.grant.callId}: ${e.message}`);
+  private readonly onAsteriskClose = (code: number, reason: Buffer) => {
+    if (this.asteriskClosed) return;
+    this.asteriskClosed = true;
+    log(
+      `asterisk closed for call ${this.grant.callId}: code=${code} reason=${reason.toString()}`,
+    );
+    // A normal close (1000/1001) means the call leg ended (caller hung up or
+    // the API finalized the call). Close the bot WebSocket now. An abnormal
+    // close keeps the reattach window for a transient Asterisk reconnect.
+    if (!this.grant.keepCallAlive || code === 1000 || code === 1001) {
+      this.target.close(1000, "asterisk closed");
+    } else if (!this.targetClosed) {
+      this.reattachTimer = setTimeout(() => {
+        this.target.close(1000, "asterisk not reattached");
+      }, 30_000);
+    }
+    this.finish();
+  };
+
   constructor(
     asterisk: WebSocket,
     grant: Grant,
@@ -117,31 +141,19 @@ export class Relay {
     early: { data: RawData; isBinary: boolean }[] = [],
   ) {
     if (this.reattachTimer) clearTimeout(this.reattachTimer);
+    if (this.asterisk !== ws) {
+      // Retire the old socket's handlers: its late close must not end the new leg.
+      this.asterisk.removeListener("message", this.onAsteriskMessage);
+      this.asterisk.removeListener("close", this.onAsteriskClose);
+      this.asterisk.removeListener("error", this.onAsteriskError);
+      this.asterisk.terminate();
+    }
     this.asterisk = ws;
     this.asteriskClosed = false;
-    ws.on("message", (data, isBinary) => this.fromAsterisk(data, isBinary));
+    ws.addListener("message", this.onAsteriskMessage);
     for (const m of early) this.fromAsterisk(m.data, m.isBinary);
-    ws.on("close", (code, reason) => {
-      if (this.asteriskClosed) return;
-      this.asteriskClosed = true;
-      log(
-        `asterisk closed for call ${this.grant.callId}: code=${code} reason=${reason.toString()}`,
-      );
-      // A normal close (1000/1001) means the call leg ended (caller hung up or
-      // the API finalized the call). Close the bot WebSocket now. An abnormal
-      // close keeps the reattach window for a transient Asterisk reconnect.
-      if (!this.grant.keepCallAlive || code === 1000 || code === 1001) {
-        this.target.close(1000, "asterisk closed");
-      } else if (!this.targetClosed) {
-        this.reattachTimer = setTimeout(() => {
-          this.target.close(1000, "asterisk not reattached");
-        }, 30_000);
-      }
-      this.finish();
-    });
-    ws.on("error", (e) =>
-      log(`asterisk error for ${this.grant.callId}: ${e.message}`),
-    );
+    ws.addListener("close", this.onAsteriskClose);
+    ws.addListener("error", this.onAsteriskError);
   }
 
   private finish() {
@@ -267,7 +279,11 @@ export class Relay {
         this.playAudio(event);
         break;
       case "clearAudio":
+        // FLUSH clears the queue and bulk transfer but emits no MEDIA_XON, so
+        // clear the edge's own paused/buffering state too.
         this.sendToAsterisk(JSON.stringify({ command: "FLUSH_MEDIA" }));
+        this.paused = false;
+        this.playing = false;
         this.outbound = [];
         this.sendToTarget(
           JSON.stringify({

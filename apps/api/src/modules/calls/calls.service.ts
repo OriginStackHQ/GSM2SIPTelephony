@@ -28,7 +28,6 @@ import { CallMediaFactory } from "./call-media.js";
 import { CallOriginationService } from "./call-origination.service.js";
 import { CallSession, CallSessions } from "./call-sessions.js";
 import { buildGsmDial } from "./dial-string.js";
-import { normalizeExtraHeaders } from "./extra-headers.js";
 import { CreateCallDto, TransferCallDto } from "./dto/calls.dto.js";
 
 const RING_TIMEOUT_S = 45;
@@ -95,8 +94,8 @@ export class CallsService {
       toNumber: dto.toNumber,
       answered: false,
       ended: false,
-      extraHeaders:
-        normalizeExtraHeaders(dto.extraHeaders) ?? media.extraHeaders,
+      // `fromOutbound()` already normalized the DTO's `key1=value1,...` form.
+      extraHeaders: media.extraHeaders,
     };
     this.sessions.add(session);
 
