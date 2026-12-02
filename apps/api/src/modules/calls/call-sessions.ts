@@ -17,7 +17,7 @@ export interface CallSession {
   ended: boolean;
   /** The ring callback is emitted once even if ARI repeats the Ringing state. */
   ringingNotified?: boolean;
-  /** Effective `key1=value1,key2=value2` context for the current application leg. */
+  /** Effective `key1=value1,key2=value2` `extraHeaders` for the current application leg. */
   extraHeaders: string | null;
   watchdog?: NodeJS.Timeout;
   /** Replacement application leg in flight (transfer); applied when it answers. */

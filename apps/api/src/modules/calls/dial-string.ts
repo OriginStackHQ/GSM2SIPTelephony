@@ -10,7 +10,7 @@ export interface DialContext {
   /** Asterisk endpoint name of the gateway, e.g. "1001". */
   gatewayEndpoint: string;
   /**
-   * `key1=value1,key2=value2` application context. Sent as the
+   * `key1=value1,key2=value2` per-call `extraHeaders`. Sent as the
    * `extraHeaders` variable so chan_websocket appends it to the media
    * WebSocket query string.
    */

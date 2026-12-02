@@ -95,14 +95,14 @@ platform `CALLBACK_SECRET`; see `docs/README.md` §5.2.2.
 
 Point the GSM2SIP app at: server = this host, user = `sipUser`, password = `sipPassword`.
 
-## Bot context (Plivo-compatible)
+## `extraHeaders` (Plivo-compatible)
 
-The application's `extraHeaders` (and the optional per-call override on `POST /v1/calls`) uses
-Plivo's `key1=value1,key2=value2` format. The Answer URL request carries it in the query
-string (`?ExtraHeaders=...`), and the application leg receives it as the `extraHeaders`
-variable; chan_websocket appends it to the media WebSocket query string, e.g.
-`?callId=...&extraHeaders=agentType%3Dsales`. Plivo's own Start Stream payload calls this
-field `extraHeaders` too, so the bot reads the same key on either platform.
+Per-call `extraHeaders` on `POST /v1/calls` uses Plivo's `key1=value1,key2=value2`
+format. The Answer URL request carries each pair as its own query parameter
+(`?customerId=12345&language=es`), directly readable by a Plivo-shaped answer
+server; keys that collide with callback fields are dropped. The bot appends the
+same pairs to its media WebSocket URL as individual query parameters. The stack
+also sends them as `extra_headers` in the Plivo `start` event.
 
 Every application leg also carries `callId`, `toNumber`, `fromNumber`, and `gateway`
 (the `PJSIP/<endpoint>` the call arrived on); chan_websocket exposes each `v()` pair as a
@@ -136,8 +136,9 @@ e-commerce backend --POST /v1/calls (extraHeaders=customerId=...)--> control pla
 }
 ```
 
-- **Outbound**: the bot reads `customerId` (or the token) from its `extraHeaders` media
-  WebSocket parameter, then fetches the full context asynchronously (`httpx.AsyncClient` etc.).
+- **Outbound**: the bot reads `customerId` (or the token) from the media WebSocket URL
+  parameters (the `extraHeaders` pairs), then fetches the full context
+  asynchronously (`httpx.AsyncClient` etc.).
 - **Inbound**: the bot uses `fromNumber` / `callId` (already in the dial variables) to look
   the customer up.
 - **Security**: prefer a short-lived signed token over a raw id; protect the internal

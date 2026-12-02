@@ -27,6 +27,7 @@ import { CallbackSigner } from "../src/modules/callbacks/callback-signer.js";
 import { CallbacksService } from "../src/modules/callbacks/callbacks.service.js";
 import { messageCallback } from "../src/modules/messages/message-callback.js";
 import { parseAnswer } from "../src/modules/calls/answer.js";
+import { appendExtraHeaders } from "../src/modules/calls/answer-url.service.js";
 import {
   extraHeadersProblem,
   normalizeExtraHeaders,
@@ -215,6 +216,23 @@ describe("answerUrl and answer parsing", () => {
 });
 
 describe("extra headers", () => {
+  it("appends each pair as its own Answer URL query parameter", () => {
+    expect(
+      appendExtraHeaders(
+        "https://app.example.com/answer",
+        "tenant=acme,lang=en",
+      ),
+    ).toBe("https://app.example.com/answer?tenant=acme&lang=en");
+    expect(
+      appendExtraHeaders("https://app.example.com/answer?x=1", "tenant=acme"),
+    ).toBe("https://app.example.com/answer?x=1&tenant=acme");
+    expect(
+      appendExtraHeaders(
+        "https://app.example.com/answer",
+        "CallUUID=evil,ok=1",
+      ),
+    ).toBe("https://app.example.com/answer?ok=1");
+  });
   it("normalises wire semicolons to the internal comma form", () => {
     expect(normalizeExtraHeaders("a=1;b=2")).toBe("a=1,b=2");
     expect(normalizeExtraHeaders("a=1,b=2")).toBe("a=1,b=2");

@@ -45,7 +45,7 @@ export const createCallSchema = z
     hangupMethod: callbackMethod.optional(),
 
     /**
-     * Optional per-call context, in `key1=value1,key2=value2` format. Applies
+     * Optional per-call `extraHeaders`, in `key1=value1,key2=value2` format. Applies
      * only to this call.
      */
     extraHeaders: z.string().max(512).optional(),

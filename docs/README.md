@@ -211,9 +211,9 @@ Rules:
   `POST` (default) or `GET`; `GET` sends the same fields as query parameters.
 - There is no `target_type`, per-application `callback_secret`, `content_type`,
   `bidirectional`, `keep_call_alive`, `status_callback_*`, `ring_*`, or
-  `extra_headers`. Stream attributes come from the Answer URL response; context
-  travels in the Answer URL query; callbacks are signed with the platform
-  `CALLBACK_SECRET`.
+  `extra_headers`. Stream attributes come from the Answer URL response; the
+  `extraHeaders` pairs travel as individual Answer URL query parameters;
+  callbacks are signed with the platform `CALLBACK_SECRET`.
 
 ### 4.2 `media_grants`
 
@@ -312,7 +312,7 @@ Request — `application/x-www-form-urlencoded` on POST, or the same fields as a
 query string on GET (`answerMethod`):
 
 ```
-POST <answerUrl>?ExtraHeaders=customerId%3D12345%2Clanguage%3Des
+POST <answerUrl>?customerId=12345&language=es
 Content-Type: application/x-www-form-urlencoded
 X-GSM2SIP-Signature-V3: <base64 HMAC-SHA256>
 X-GSM2SIP-Signature-V3-Nonce: <nonce>
@@ -338,10 +338,14 @@ ALegRequestUUID=<call uuid>          # Plivo field (API-initiated outbound)
   **platform call uuid** (`calls.uuid`). They are not a third-party Plivo call
   uuid; the Plivo names are kept so Plivo-shaped answer servers and bots read the
   field they expect.
-- `ExtraHeaders`: the current effective context, URL-encoded in the `answerUrl`
-  query string. It is not sent in the form body, so a Plivo-shaped answer server
-  reads it from the query. Inbound calls have no per-call context, so the
-  parameter is omitted.
+- `extraHeaders`: the current effective pairs are appended to the
+  `answerUrl` query string as individual parameters (`?customerId=12345&language=es`),
+  not in the form body, so a Plivo-shaped answer server reads them directly.
+  Keys that collide with callback fields (`From`, `To`, `CallUUID`, …) are
+  dropped. Inbound calls have no per-call `extraHeaders`, so none are added.
+  A Pipecat-style answer server adds these pairs as individual query parameters
+  on the `<Stream>` WebSocket URL; `PlivoFrameSerializer` does not read
+  `start.extra_headers`.
 - Unknown fields are ignored by Plivo-shaped servers, so a server written for
   Plivo works with minimal change.
 - One attempt per URL, no retries. Default timeout 5 s
@@ -697,17 +701,15 @@ Notes:
   through.
 - `PlivoFrameSerializer` is μ-law only at 8 kHz.
 
-## 6. Per-call context (`extraHeaders`)
+## 6. Per-call `extraHeaders`
 
-The implementation keeps this behavior.
-
-| Source            | Location                                                                            | Behaviour                                 |
-| ----------------- | ----------------------------------------------------------------------------------- | ----------------------------------------- |
-| Per-call override | `CreateCallDto.extraHeaders` (`apps/api/src/modules/calls/dto/calls.dto.ts`)        | Applies to this call only                 |
-| Merge             | `CallMediaFactory.fromOutbound()` (`apps/api/src/modules/calls/call-media.ts`)      | `normalizeExtraHeaders(dto.extraHeaders)` |
-| Dial              | `buildAppDial()` (`apps/api/src/modules/calls/dial-string.ts`)                      | Emitted as `v(...,extraHeaders=…)`        |
-| Inbound           | `CallEventsService.inbound()` (`apps/api/src/modules/calls/call-events.service.ts`) | None; inbound has no per-call context     |
-| Transfer          | `CallsService.transfer()` (`apps/api/src/modules/calls/calls.service.ts`)           | None                                      |
+| Source            | Location                                                                            | Behaviour                                    |
+| ----------------- | ----------------------------------------------------------------------------------- | -------------------------------------------- |
+| Per-call override | `CreateCallDto.extraHeaders` (`apps/api/src/modules/calls/dto/calls.dto.ts`)        | Applies to this call only                    |
+| Merge             | `CallMediaFactory.fromOutbound()` (`apps/api/src/modules/calls/call-media.ts`)      | `normalizeExtraHeaders(dto.extraHeaders)`    |
+| Dial              | `buildAppDial()` (`apps/api/src/modules/calls/dial-string.ts`)                      | Emitted as `v(...,extraHeaders=…)`           |
+| Inbound           | `CallEventsService.inbound()` (`apps/api/src/modules/calls/call-events.service.ts`) | None; inbound has no per-call `extraHeaders` |
+| Transfer          | `CallsService.transfer()` (`apps/api/src/modules/calls/calls.service.ts`)           | None                                         |
 
 Rules:
 
@@ -825,7 +827,7 @@ On connection:
 3. Open the upstream WebSocket:
    - `uri` from the grant;
    - system TLS trust only; no `Authorization` header is sent to the bot;
-   - **Plivo:** no subprotocol, no query parameters; context goes in `start`;
+   - **Plivo:** no subprotocol, no query parameters; `extraHeaders` goes in `start`;
    - **Opaque Asterisk:** forward the media and the non-`grant` query
      parameters (`callId`, `toNumber`, `fromNumber`, `gateway`, `direction`,
      `extraHeaders`).
@@ -1106,7 +1108,8 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 - Application validation: defaults per field; `ws://`/`http://` rejected without
   `ALLOW_INSECURE_WS`; userinfo/fragment/control chars rejected; write-only
   secrets.
-- Answer URL: form/query body and V3 signature; `ExtraHeaders` in the query;
+- Answer URL: form/query body and V3 signature; `extraHeaders` pairs as individual
+  query parameters;
   Plivo field names; XML and JSON parsing; DTD/XXE rejection; timeout; 100 KB
   cap; missing `<Stream>`; invalid `contentType`.
 - Header merge: response > DTO; `;` ↔ `,`; invalid keys/values rejected.
@@ -1139,7 +1142,7 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 - A `PlivoFrameSerializer` bot receives `start`/`media` and its `playAudio` is
   heard by the fake ARI side.
 - Per-call `extraHeaders` override reaches the dial string; inbound and
-  transfers have no per-call context.
+  transfers have no per-call `extraHeaders`.
 - Transfer to an `answerUrl` app creates a new grant.
 - Deleting/disabling an app stops edge resolution for new calls; in-flight
   relays continue.

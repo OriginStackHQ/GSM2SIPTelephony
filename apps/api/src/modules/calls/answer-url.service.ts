@@ -6,7 +6,11 @@ import {
   canonicalContentType,
   contentTypeProblem,
 } from "../applications/content-type.js";
-import { extraHeadersProblem, normalizeExtraHeaders } from "./extra-headers.js";
+import {
+  extraHeadersProblem,
+  normalizeExtraHeaders,
+  parseExtraHeaders,
+} from "./extra-headers.js";
 import { parseAnswer, type AnswerSpec } from "./answer.js";
 import { assertSafeUrl, urlShapeProblem } from "./safe-url.js";
 import { CallbacksService } from "../callbacks/callbacks.service.js";
@@ -50,6 +54,35 @@ function withQuery(url: string, key: string, value: string): string {
   return `${url}${separator}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 }
 
+const RESERVED_ANSWER_PARAMS = new Set([
+  "From",
+  "To",
+  "RequestUUID",
+  "CallUUID",
+  "Direction",
+  "Event",
+  "CallStatus",
+  "ALegUUID",
+  "ALegRequestUUID",
+]);
+
+/**
+ * Append each `extraHeaders` pair as its own query parameter, the way Plivo
+ * exposes custom information to an Answer URL. Keys that would shadow the
+ * platform callbacks are dropped.
+ */
+export function appendExtraHeaders(
+  url: string,
+  extraHeaders: string | null | undefined,
+): string {
+  let out = url;
+  for (const { key, value } of parseExtraHeaders(extraHeaders)) {
+    if (!key || RESERVED_ANSWER_PARAMS.has(key)) continue;
+    out = withQuery(out, key, value);
+  }
+  return out;
+}
+
 /**
  * Answer URL resolution. One request per application leg; the
  * response's `<Stream>` decides the media URL and its attributes. When the
@@ -84,8 +117,9 @@ export class AnswerUrlService {
   ): Promise<ResolvedTarget> {
     const answerUrl = media.answerUrl;
     await this.assertUrl(answerUrl, "answer", "answerUrl");
-    const extraHeaders =
-      normalizeExtraHeaders(ctx.extraHeaders ?? media.extraHeaders) ?? "";
+    const extraHeaders = normalizeExtraHeaders(
+      ctx.extraHeaders ?? media.extraHeaders,
+    );
     const params = {
       ...this.callbacks.base(
         {
@@ -102,13 +136,10 @@ export class AnswerUrlService {
       // CallUUID are the same platform uuid.
       ALegRequestUUID: ctx.callUuid,
     };
-    // The per-call context travels only in the answer_url query: the query
-    // string is preserved, but custom form fields are not forwarded.
-    const answerUrlWithQuery = withQuery(
-      answerUrl,
-      "ExtraHeaders",
-      extraHeaders,
-    );
+    // The per-call `extraHeaders` travel as individual answer_url query
+    // parameters; the query string is preserved, but custom form fields are
+    // not forwarded.
+    const answerUrlWithQuery = appendExtraHeaders(answerUrl, extraHeaders);
 
     let spec: AnswerSpec;
     try {
@@ -125,9 +156,8 @@ export class AnswerUrlService {
         "answer",
         "fallbackAnswerUrl",
       );
-      const fallbackUrl = withQuery(
+      const fallbackUrl = appendExtraHeaders(
         media.fallbackAnswerUrl,
-        "ExtraHeaders",
         extraHeaders,
       );
       try {

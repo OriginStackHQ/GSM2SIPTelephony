@@ -28,7 +28,7 @@ export interface CallMedia {
   messageMethod: CallbackMethod;
   /** Platform V3 secret (`CALLBACK_SECRET`). */
   callbackSecret: string;
-  /** Per-call context for outbound; null for inbound. */
+  /** Per-call `extraHeaders` for outbound; null for inbound. */
   extraHeaders: string | null;
   /** Outbound ring callback; null for inbound (Plivo/Vobiz have no inbound ring). */
   ringUrl: string | null;

@@ -35,10 +35,10 @@ uv run simple_bot.py --port 7860
 
 Endpoints:
 
-- `GET|POST /answer` — Answer URL; returns the `<Stream>` XML and embeds the
-  caller's `CallUUID`/`From`/`To`/`Direction`/`ExtraHeaders` in the WebSocket URL.
-  The `answer_url` query wins over the form body, so the stack can send the
-  per-call context in the query (Plivo-style).
+- `GET|POST /answer` — Answer URL; returns the `<Stream>` XML. It embeds the
+  caller's `CallUUID`/`From`/`To`/`Direction`, and adds every extra
+  Answer URL param (Plivo's `extraHeaders` pairs) as an individual query param
+  on the WebSocket URL. The `answer_url` query wins over the form body.
 - `GET|POST /hangup` — Hangup URL; acknowledges the end-of-call callback.
 - `WS /ws` — Plivo media stream (the stack's `ws-edge` relays Asterisk audio here).
 - `GET /health` — liveness probe.

@@ -5,6 +5,9 @@ returns ``<Response><Stream>`` and a μ-law 8 kHz media WebSocket handled by
 ``PlivoFrameSerializer``. Point the application's Answer URL at
 ``http://host.docker.internal:7860/answer``.
 
+Extra Answer URL query params are added to the media WebSocket URL as individual
+query params.
+
     uv run simple_bot.py            # or: uv run python simple_bot.py --port 7860
 """
 
@@ -45,6 +48,18 @@ load_dotenv()
 # serializer resamples once on each side.
 STREAM_SAMPLE_RATE = 8000
 PIPELINE_SAMPLE_RATE = 16000
+
+CALLBACK_PARAMS = {
+    "From",
+    "To",
+    "RequestUUID",
+    "CallUUID",
+    "Direction",
+    "Event",
+    "CallStatus",
+    "ALegUUID",
+    "ALegRequestUUID",
+}
 
 SYSTEM_PROMPT = (
     "You are a friendly phone assistant. Your replies are converted to speech, "
@@ -88,18 +103,6 @@ def build_end_conversation():
 
 
 app = FastAPI(title="GSM2SIP temporary inbound bot")
-
-
-def parse_extra_headers(raw: str | None) -> dict[str, str]:
-    """Parse the ``key1=value1,key2=value2`` bot context the stack forwards."""
-    if not raw:
-        return {}
-    headers: dict[str, str] = {}
-    for item in raw.split(","):
-        key, sep, value = item.partition("=")
-        if sep and key.strip():
-            headers[key.strip()] = value.strip()
-    return headers
 
 
 def create_llm() -> OpenAILLMService:
@@ -151,13 +154,16 @@ async def answer(request: Request) -> Response:
         return Response("missing Host header", status_code=400, media_type="text/plain")
 
     call_id = form.get("CallUUID") or ""
+    extra_params = {
+        key: value for key, value in form.items() if key not in CALLBACK_PARAMS
+    }
     query = urlencode(
         {
+            **extra_params,
             "callId": call_id,
             "from": form.get("From") or "",
             "to": form.get("To") or "",
             "direction": form.get("Direction") or "",
-            "extraHeaders": form.get("ExtraHeaders") or "",
         }
     )
     ws_url = f"ws://{host}/ws?{query}"
@@ -248,16 +254,15 @@ async def call_media_websocket(websocket: WebSocket) -> None:
 
     params = websocket.query_params
     call_id = params.get("callId") or "unknown"
-    extra_headers = parse_extra_headers(params.get("extraHeaders"))
     logger.info(
-        "Media WebSocket: callId={} to={} from={} direction={} extraHeaders={}",
+        "Media WebSocket: callId={} to={} from={} direction={} params={}",
         call_id,
         params.get("to"),
         params.get("from"),
         params.get("direction"),
-        extra_headers,
+        sorted(params.keys()),
     )
-    customer_id = extra_headers.get("customerId")
+    customer_id = params.get("customerId")
     if customer_id:
         # Hook for a real integration: fetch this customer's context from your
         # own API here and seed the LLMContext before the first turn.
