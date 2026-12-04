@@ -7,6 +7,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import { accounts } from "./account.entity.js";
 import { applications } from "./application.entity.js";
 import { numbers } from "./number.entity.js";
 
@@ -17,6 +18,7 @@ export const routes = pgTable(
   "routes",
   {
     applicationId: uuid("application_id").notNull(),
+    accountId: uuid("account_id").notNull(),
     msisdn: varchar("msisdn", { length: 20 }).notNull(),
     direction: varchar("direction", { length: 8 })
       .$type<RouteDirection>()
@@ -31,6 +33,11 @@ export const routes = pgTable(
       "routes_direction_check",
       sql`${t.direction} in ('inbound', 'outbound', 'both')`,
     ),
+    foreignKey({
+      name: "routes_account_id_fkey",
+      columns: [t.accountId],
+      foreignColumns: [accounts.id],
+    }),
     foreignKey({
       name: "routes_application_id_fkey",
       columns: [t.applicationId],

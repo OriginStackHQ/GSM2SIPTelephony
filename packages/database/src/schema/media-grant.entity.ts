@@ -9,6 +9,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import { accounts } from "./account.entity.js";
 import { applications } from "./application.entity.js";
 import { calls } from "./call.entity.js";
 
@@ -21,6 +22,7 @@ export const mediaGrants = pgTable(
   "media_grants",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id").notNull(),
     callUuid: uuid("call_uuid").notNull(),
     /** Null for outbound calls, which have no application row. */
     applicationId: uuid("application_id"),
@@ -34,7 +36,7 @@ export const mediaGrants = pgTable(
     keepCallAlive: boolean("keep_call_alive").notNull().default(false),
     statusCallbackUrl: varchar("status_callback_url", { length: 500 }),
     statusCallbackMethod: varchar("status_callback_method", { length: 8 }),
-    /** Encrypted platform callback secret (`CALLBACK_SECRET`) for stream status events. */
+    /** Encrypted account callback secret for stream status events. */
     statusCallbackSecret: varchar("status_callback_secret", { length: 256 }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -44,8 +46,14 @@ export const mediaGrants = pgTable(
   (t) => [
     index("media_grants_call_idx").on(t.callUuid),
     index("media_grants_expires_idx").on(t.expiresAt),
+    index("media_grants_account_idx").on(t.accountId),
     check("media_grants_route_check", sql`${t.route} in ('edge')`),
     check("media_grants_codec_check", sql`${t.codec} in ('ulaw')`),
+    foreignKey({
+      name: "media_grants_account_id_fkey",
+      columns: [t.accountId],
+      foreignColumns: [accounts.id],
+    }),
     foreignKey({
       name: "media_grants_call_uuid_fkey",
       columns: [t.callUuid],

@@ -169,6 +169,13 @@
       "when": 1797054000000,
       "tag": "0023_drop_outbox",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797140400000,
+      "tag": "0024_accounts",
+      "breakpoints": true
     }
   ]
 }

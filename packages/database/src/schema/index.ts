@@ -1,3 +1,4 @@
+export * from "./account.entity.js";
 export * from "./application.entity.js";
 export * from "./call.entity.js";
 export * from "./gateway.entity.js";

@@ -10,6 +10,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import { accounts } from "./account.entity.js";
 import { applications } from "./application.entity.js";
 import { gateways } from "./gateway.entity.js";
 
@@ -26,6 +27,7 @@ export const messages = pgTable(
   "messages",
   {
     uuid: uuid("uuid").primaryKey(),
+    accountId: uuid("account_id").notNull(),
     direction: varchar("direction", { length: 8 })
       .$type<MessageDirection>()
       .notNull(),
@@ -54,6 +56,12 @@ export const messages = pgTable(
   },
   (t) => [
     index("messages_created_idx").on(t.createdAt),
+    index("messages_account_created_idx").on(t.accountId, t.createdAt),
+    foreignKey({
+      name: "messages_account_id_fkey",
+      columns: [t.accountId],
+      foreignColumns: [accounts.id],
+    }),
     check(
       "messages_direction_check",
       sql`${t.direction} in ('inbound', 'outbound')`,

@@ -10,6 +10,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import { accounts } from "./account.entity.js";
 import { applications } from "./application.entity.js";
 import { gateways } from "./gateway.entity.js";
 
@@ -35,6 +36,7 @@ export const calls = pgTable(
   "calls",
   {
     uuid: uuid("uuid").primaryKey(),
+    accountId: uuid("account_id").notNull(),
     direction: varchar("direction", { length: 8 })
       .$type<CallDirection>()
       .notNull(),
@@ -55,6 +57,7 @@ export const calls = pgTable(
   (t) => [
     index("calls_started_idx").on(t.startedAt),
     index("calls_status_idx").on(t.status),
+    index("calls_account_started_idx").on(t.accountId, t.startedAt),
     // A number carries one call at a time; terminal rows are excluded so history can grow.
     uniqueIndex("calls_one_live_per_number")
       .on(t.number)
@@ -63,6 +66,11 @@ export const calls = pgTable(
       "calls_direction_check",
       sql`${t.direction} in ('inbound', 'outbound')`,
     ),
+    foreignKey({
+      name: "calls_account_id_fkey",
+      columns: [t.accountId],
+      foreignColumns: [accounts.id],
+    }),
     foreignKey({
       name: "calls_gateway_id_fkey",
       columns: [t.gatewayId],

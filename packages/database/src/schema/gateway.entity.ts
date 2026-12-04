@@ -1,17 +1,21 @@
 import {
   boolean,
+  foreignKey,
   jsonb,
   pgTable,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import { accounts } from "./account.entity.js";
 
 export const gateways = pgTable(
   "gateways",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id").notNull(),
     name: varchar("name", { length: 100 }).notNull(),
     sipUser: varchar("sip_user", { length: 40 }).notNull(),
     /** HA1 digest (MD5(username:realm:password)); the plaintext is never stored. */
@@ -30,8 +34,14 @@ export const gateways = pgTable(
       .$onUpdate(() => new Date()),
   },
   (t) => [
-    unique("gateways_name_key").on(t.name),
+    uniqueIndex("gateways_account_name_key").on(t.accountId, t.name),
+    uniqueIndex("gateways_id_account_key").on(t.id, t.accountId),
     unique("gateways_sip_user_key").on(t.sipUser),
+    foreignKey({
+      name: "gateways_account_id_fkey",
+      columns: [t.accountId],
+      foreignColumns: [accounts.id],
+    }),
   ],
 );
 

@@ -2,12 +2,14 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   check,
+  foreignKey,
   pgTable,
   timestamp,
-  unique,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import { accounts } from "./account.entity.js";
 
 export type CallbackMethod = "POST" | "GET";
 
@@ -21,6 +23,7 @@ export const applications = pgTable(
   "applications",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id").notNull(),
     name: varchar("name", { length: 100 }).notNull(),
     /** Requested when an inbound call reaches a number bound to this app. */
     answerUrl: varchar("answer_url", { length: 500 }).notNull(),
@@ -52,7 +55,13 @@ export const applications = pgTable(
       .$onUpdate(() => new Date()),
   },
   (t) => [
-    unique("applications_name_key").on(t.name),
+    uniqueIndex("applications_account_name_key").on(t.accountId, t.name),
+    uniqueIndex("applications_id_account_key").on(t.id, t.accountId),
+    foreignKey({
+      name: "applications_account_id_fkey",
+      columns: [t.accountId],
+      foreignColumns: [accounts.id],
+    }),
     check(
       "applications_answer_method_check",
       sql`${t.answerMethod} is null or ${t.answerMethod} in ('POST', 'GET')`,

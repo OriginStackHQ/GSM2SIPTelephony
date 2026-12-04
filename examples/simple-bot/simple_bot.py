@@ -12,15 +12,17 @@ query params.
 """
 
 import argparse
+import json
 import os
 import uuid
 from urllib.parse import parse_qsl, urlencode
 from xml.sax.saxutils import escape
 
+import aiohttp
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from loguru import logger
 from pipecat.frames.frames import EndWorkerFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
@@ -48,6 +50,14 @@ load_dotenv()
 # serializer resamples once on each side.
 STREAM_SAMPLE_RATE = 8000
 PIPELINE_SAMPLE_RATE = 16000
+
+# Account credentials from POST /v1/accounts: `AUTH_ID` / `AUTH_TOKEN` are the
+# `authId` / `authToken`, sent as HTTP Basic on every control-plane request.
+API_URL = os.getenv("API_URL", "http://127.0.0.1:3080").rstrip("/")
+# The control plane dials this from inside Docker, so it must not be 127.0.0.1.
+ANSWER_URL = os.getenv(
+    "ANSWER_URL", "http://host.docker.internal:7860/answer"
+)
 
 CALLBACK_PARAMS = {
     "From",
@@ -130,6 +140,67 @@ def create_tts() -> DeepgramFluxTTSService:
             voice=os.getenv("DEEPGRAM_TTS_VOICE", "flux-cole-en"),
         ),
     )
+
+
+def basic_auth() -> aiohttp.BasicAuth:
+    """HTTP Basic credentials from the account's `authId` / `authToken`."""
+    auth_id = os.getenv("AUTH_ID")
+    auth_token = os.getenv("AUTH_TOKEN")
+    if not auth_id or not auth_token:
+        raise RuntimeError("AUTH_ID and AUTH_TOKEN must be set")
+    return aiohttp.BasicAuth(auth_id, auth_token)
+
+
+async def create_outbound_call(
+    from_number: str, to_number: str, answer_url: str
+) -> dict:
+    """POST /v1/calls on the control plane with Basic auth."""
+    async with aiohttp.ClientSession() as session:
+        async with session.post(
+            f"{API_URL}/v1/calls",
+            auth=basic_auth(),
+            json={
+                "fromNumber": from_number,
+                "toNumber": to_number,
+                "answerUrl": answer_url,
+            },
+        ) as response:
+            body = await response.text()
+            if response.status != 201:
+                raise RuntimeError(
+                    f"control API error ({response.status}): {body}"
+                )
+            return json.loads(body)
+
+
+@app.post("/start")
+async def start_call(request: Request) -> Response:
+    """Place an outbound call through the control plane using the account."""
+    try:
+        data = await request.json()
+    except (TypeError, ValueError):
+        return Response("invalid JSON", status_code=400, media_type="text/plain")
+    if not isinstance(data, dict):
+        return Response(
+            "JSON object required", status_code=400, media_type="text/plain"
+        )
+
+    to_number = data.get("toNumber") or data.get("phone_number")
+    from_number = data.get("fromNumber") or os.getenv("PHONE_NUMBER")
+    if not to_number or not from_number:
+        return Response(
+            "fromNumber (or PHONE_NUMBER) and toNumber are required",
+            status_code=400,
+            media_type="text/plain",
+        )
+    answer_url = data.get("answerUrl") or ANSWER_URL
+
+    try:
+        call = await create_outbound_call(from_number, to_number, answer_url)
+    except Exception as exc:
+        logger.error("Outbound call failed: {}", exc)
+        return Response(str(exc), status_code=502, media_type="text/plain")
+    return JSONResponse(call, status_code=201)
 
 
 @app.api_route("/answer", methods=["GET", "POST"])
