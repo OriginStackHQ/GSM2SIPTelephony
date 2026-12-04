@@ -17,24 +17,27 @@ import {
   MESSAGE_DIRECTIONS,
   type MessageDirection,
 } from "@gsm2sip-telephony/database";
+import { CurrentAccount } from "../../common/decorators/current-account.decorator.js";
 import { enumValues } from "../../common/utils/enum-values.js";
+import type { AccountContext } from "../accounts/account-context.js";
 import { SendMessageDto } from "./dto/messages.dto.js";
 import { MessagesService } from "./messages.service.js";
 
 @ApiTags("messages")
-@ApiSecurity("api-key")
+@ApiSecurity("basic-auth")
 @Controller("v1/messages")
 export class MessagesController {
   constructor(private readonly svc: MessagesService) {}
 
   @Post()
   @HttpCode(202)
-  send(@Body() dto: SendMessageDto) {
-    return this.svc.send(dto);
+  send(@CurrentAccount() account: AccountContext, @Body() dto: SendMessageDto) {
+    return this.svc.send(account.id, dto);
   }
 
   @Get()
   async list(
+    @CurrentAccount() account: AccountContext,
     @Query(
       "direction",
       new ParseEnumPipe(enumValues(MESSAGE_DIRECTIONS), { optional: true }),
@@ -45,12 +48,15 @@ export class MessagesController {
     @Query("cursor") cursor: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const page = await this.svc.list(direction, limit, cursor);
+    const page = await this.svc.list(account.id, direction, limit, cursor);
     if (page.nextCursor) res.setHeader("X-Next-Cursor", page.nextCursor);
     return page.data;
   }
 
-  @Get(":uuid") get(@Param("uuid", ParseUUIDPipe) uuid: string) {
-    return this.svc.get(uuid);
+  @Get(":uuid") get(
+    @CurrentAccount() account: AccountContext,
+    @Param("uuid", ParseUUIDPipe) uuid: string,
+  ) {
+    return this.svc.get(account.id, uuid);
   }
 }

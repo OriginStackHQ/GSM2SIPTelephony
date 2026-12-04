@@ -30,7 +30,6 @@ export class CallbacksService {
   private readonly log = new Logger(CallbacksService.name);
   private readonly allowedHosts: string[];
   private readonly allowInsecure: boolean;
-  private readonly callbackSecret: string;
 
   constructor(
     @InjectHttpClient("callbacks") private readonly http: HttpClient,
@@ -41,9 +40,6 @@ export class CallbacksService {
       infer: true,
     });
     this.allowInsecure = config.getOrThrow("security.allowInsecureWs", {
-      infer: true,
-    });
-    this.callbackSecret = config.getOrThrow("security.callbackSecret", {
       infer: true,
     });
   }
@@ -59,11 +55,6 @@ export class CallbacksService {
       Event: event,
       CallStatus: call.callStatus,
     };
-  }
-
-  /** Platform V3 callback secret (`CALLBACK_SECRET`). */
-  secret(): string {
-    return this.callbackSecret;
   }
 
   /**

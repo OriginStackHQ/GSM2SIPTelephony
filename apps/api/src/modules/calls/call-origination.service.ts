@@ -34,6 +34,7 @@ export class CallOriginationService {
       extraHeaders,
     });
     const grant = await this.grants.create({
+      accountId: s.gateway.accountId,
       callUuid: s.callUuid,
       applicationId: media.id,
       codec: resolved.codec,

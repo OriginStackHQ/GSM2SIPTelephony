@@ -23,10 +23,7 @@ async function bootstrap() {
       new DocumentBuilder()
         .setTitle("GSM2SIP Telephony")
         .setVersion("0.1")
-        .addApiKey(
-          { type: "apiKey", name: "X-API-Key", in: "header" },
-          "api-key",
-        )
+        .addBasicAuth({ type: "http", scheme: "basic" }, "basic-auth")
         .build(),
     ),
   );

@@ -27,6 +27,7 @@ import {
 const GRANT_TTL_MS = 12 * 60 * 60 * 1000;
 
 export interface CreateGrantInput {
+  accountId: string;
   callUuid: string;
   applicationId: string | null;
   codec: "ulaw";
@@ -65,6 +66,7 @@ export class MediaGrantsService {
     const [grant] = await this.db
       .insert(mediaGrants)
       .values({
+        accountId: input.accountId,
         callUuid: input.callUuid,
         applicationId: input.applicationId,
         route: "edge",

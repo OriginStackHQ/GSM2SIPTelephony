@@ -25,6 +25,7 @@ import {
   type MessageDirection,
   type Transaction,
 } from "@gsm2sip-telephony/database";
+import { AccountsService } from "../accounts/accounts.service.js";
 import { ApplicationsService } from "../applications/applications.service.js";
 import { AriClient } from "../ari/ari.client.js";
 import { CallbacksService } from "../callbacks/callbacks.service.js";
@@ -43,6 +44,7 @@ export class MessagesService {
     private readonly apps: ApplicationsService,
     private readonly ari: AriClient,
     private readonly callbacks: CallbacksService,
+    private readonly accounts: AccountsService,
     config: ConfigService<AppConfig, true>,
   ) {
     this.sipHost = config.getOrThrow("gateway.sipPublicHost", { infer: true });
@@ -51,20 +53,21 @@ export class MessagesService {
   // ------------------------------------------------------------ outbound
 
   /** PLAN §6.4: SIP MESSAGE to the gateway; X-SMS-Id lets its delivery reports refer back to this row. */
-  async send(dto: SendMessageDto) {
+  async send(accountId: string, dto: SendMessageDto) {
     const row = await findNumberWithGateway(this.db, dto.fromNumber);
-    if (!row)
-      throw new BadRequestException(`${dto.fromNumber} is not a known number`);
+    if (!row || row.number.accountId !== accountId)
+      throw new NotFoundException("number not found");
     const { number: num, gateway } = row;
     if (!num.enabled || !gateway.enabled)
       throw new BadRequestException("number or its gateway is disabled");
 
-    const app = await this.apps.getEntity(dto.applicationId);
+    const app = await this.apps.getEntity(accountId, dto.applicationId);
     if (!app.enabled) throw new BadRequestException("application is disabled");
-    if (!(await this.apps.canUseForOutbound(dto.applicationId, num)))
+    if (!(await this.apps.canUseForOutbound(accountId, dto.applicationId, num)))
       throw new ForbiddenException(
         "application is not authorised to send from this number",
       );
+    const callbackSecret = await this.accounts.callbackSecret(accountId);
 
     const uuid = randomUUID();
     // ARI's sendMessage is 202 with a null body, so the gateway's 202
@@ -75,6 +78,7 @@ export class MessagesService {
       .insert(messages)
       .values({
         uuid,
+        accountId,
         direction: "outbound",
         fromNumber: dto.fromNumber,
         toNumber: dto.toNumber,
@@ -86,7 +90,7 @@ export class MessagesService {
         applicationId: dto.applicationId,
       })
       .returning();
-    this.notifyCallback(app, created, "message.initiated");
+    this.notifyCallback(callbackSecret, app, created, "message.initiated");
 
     try {
       await this.ari.sendMessage({
@@ -109,7 +113,8 @@ export class MessagesService {
         })
         .where(eq(messages.uuid, uuid))
         .returning();
-      if (failed) this.notifyCallback(app, failed, "message.failed");
+      if (failed)
+        this.notifyCallback(callbackSecret, app, failed, "message.failed");
       throw new BadGatewayException(
         `could not hand message to Asterisk: ${(e as Error).message}`,
       );
@@ -122,21 +127,26 @@ export class MessagesService {
       .from(messages)
       .where(and(eq(messages.uuid, uuid), eq(messages.status, "queued")))
       .limit(1);
-    if (sent) this.notifyCallback(app, sent, "message.sent");
-    return this.get(uuid);
+    if (sent) this.notifyCallback(callbackSecret, app, sent, "message.sent");
+    return this.get(accountId, uuid);
   }
 
-  async get(uuid: string) {
+  async get(accountId: string, uuid: string) {
     const [m] = await this.db
       .select()
       .from(messages)
-      .where(eq(messages.uuid, uuid))
+      .where(and(eq(messages.uuid, uuid), eq(messages.accountId, accountId)))
       .limit(1);
     if (!m) throw new NotFoundException("message not found");
     return m;
   }
 
-  async list(direction?: MessageDirection, limit = 50, cursor?: string) {
+  async list(
+    accountId: string,
+    direction?: MessageDirection,
+    limit = 50,
+    cursor?: string,
+  ) {
     const take = clampLimit(limit);
     const page = cursor ? decodeCursor(cursor) : undefined;
     const rows = await this.db
@@ -144,6 +154,7 @@ export class MessagesService {
       .from(messages)
       .where(
         and(
+          eq(messages.accountId, accountId),
           direction ? eq(messages.direction, direction) : undefined,
           page
             ? sql`(${messages.createdAt}, ${messages.uuid}) < (${new Date(page.at)}, ${page.id}::uuid)`
@@ -168,16 +179,26 @@ export class MessagesService {
     const [app] = await tx
       .select()
       .from(applications)
-      .where(eq(applications.id, m.applicationId))
+      .where(
+        and(
+          eq(applications.id, m.applicationId),
+          eq(applications.accountId, m.accountId),
+        ),
+      )
       .limit(1);
     return app ?? null;
   }
 
   /** Form/query callbacks to the application's `messageUrl`. */
-  notifyCallback(app: Application | null, m: Message, event: MessageEvent) {
+  notifyCallback(
+    secret: string | null,
+    app: Application | null,
+    m: Message,
+    event: MessageEvent,
+  ) {
     if (!app?.messageUrl) return;
     this.callbacks.notify(
-      this.callbacks.secret(),
+      secret,
       { url: app.messageUrl, method: app.messageMethod },
       messageCallback(
         {

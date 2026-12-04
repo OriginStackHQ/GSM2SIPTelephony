@@ -662,7 +662,7 @@ describe("shutdown drain", () => {
       {} as never,
       {} as never,
     );
-    await expect(calls.create({} as never)).rejects.toBeInstanceOf(
+    await expect(calls.create("account", {} as never)).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
   });
@@ -712,8 +712,6 @@ describe("callbacks without a secret", () => {
         return "test-credential-key-0123456789abcdef";
       if (key === "security.allowedHosts") return ["127.0.0.1"];
       if (key === "security.allowInsecureWs") return true;
-      if (key === "security.callbackSecret")
-        return "test-callback-secret-0123456789abcdef";
       throw new Error(`unexpected config ${key}`);
     },
   } as unknown as ConfigService<AppConfig, true>;

@@ -14,7 +14,9 @@ GSM2SIP phone --SIP--> Asterisk 22.10.1 --ARI (HTTP+WS)--> NestJS control API --
 ```
 cp .env.example .env        # edit passwords + addresses
 docker compose up --build
-curl -H "X-API-Key: $API_KEY" localhost:3080/v1/gateways      # docs: http://localhost:3080/docs
+# Sign up once; the response has authId, authToken and callbackSecret (shown once).
+curl -X POST localhost:3080/v1/accounts -H 'Content-Type: application/json' -d '{"name":"Acme","email":"ops@acme.test"}'
+curl -u "$AUTH_ID:$AUTH_TOKEN" localhost:3080/v1/gateways     # docs: http://localhost:3080/docs
 ```
 
 No local Node install is required; the control API, tests and build all run in containers.
@@ -46,9 +48,10 @@ refuses to start against an un-migrated database. Compose builds `DATABASE_URL`
 from the `POSTGRES_*` values used by the postgres image; for local Node
 (`pnpm dev`, `db:*`) set `DATABASE_URL` in `.env` yourself. Keep
 `POSTGRES_PASSWORD` URL-safe or URL-encode it: it is interpolated into
-`DATABASE_URL`, so raw `@ : / # %` break the DSN. `API_KEY` must be at least 16
-characters, and `WS_CREDENTIAL_KEY` and `CALLBACK_SECRET` at least 32, or the
-API refuses to boot; in production `ARI_PASSWORD` is required too.
+`DATABASE_URL`, so raw `@ : / # %` break the DSN. `WS_CREDENTIAL_KEY` must be at
+least 32 characters, or the API refuses to boot; in production `ARI_PASSWORD` is
+required too. Credentials are no longer configured: each account gets its own
+`authId`/`authToken` from `POST /v1/accounts`.
 
 Live call state lives in memory, so on boot the API marks calls left
 `queued`/`ringing`/`in-progress` as `failed`. This assumes a single API
@@ -60,8 +63,9 @@ so relative imports use explicit `.js` extensions. NestJS 12 and its modules are
 ESM-only; local development therefore needs Node.js **>=22.12** (the Docker images
 use `node:22-alpine`). Tests run with **Vitest**.
 
-Swagger UI is at **http://localhost:3080/docs** (schema: `/docs-json`). Click **Authorize** and enter
-your `API_KEY` once — every `/v1/*` operation then sends `X-API-Key` from "Try it out". `GET /` and `/health` stay public:
+Swagger UI is at **http://localhost:3080/docs** (schema: `/docs-json`). Click **Authorize**, enter
+your account's `authId` as the username and `authToken` as the password — every `/v1/*` operation then
+uses HTTP Basic from "Try it out". `GET /`, `/health` and `POST /v1/accounts` stay public:
 the root returns a small JSON landing payload (`{name,status,docs,health,api}`) and `/health` returns 503 unless
 Postgres, ARI REST, the ARI event WebSocket, and the media edge (when `MEDIA_EDGE_HEALTH_URL` is set) are healthy.
 
@@ -79,7 +83,7 @@ POST /v1/calls         {"fromNumber":"+919876543210","toNumber":"+14155550100","
 POST /v1/messages      {"fromNumber":"+919876543210","toNumber":"+14155550100","text":"hi","applicationId":"<id>"}
 ```
 
-Applications are Plivo/Vobiz-shaped: `answerUrl` is required, `hangupUrl` defaults to it, and `fallbackAnswerUrl` is used when the primary is unreachable or returns invalid XML. There is no `targetType` or per-application secret. The platform `CALLBACK_SECRET` signs Answer URL and callback requests with `X-GSM2SIP-Signature-V3`.
+Applications are Plivo/Vobiz-shaped: `answerUrl` is required, `hangupUrl` defaults to it, and `fallbackAnswerUrl` is used when the primary is unreachable or returns invalid XML. There is no `targetType` or per-application secret. Each account's callback secret (returned at signup) signs Answer URL and callback requests with `X-GSM2SIP-Signature-V3`.
 
 numbers are also auto-created from the gateway's `X-GW-Number-N` announcement after it registers.
 Call notifications use the Plivo/Vobiz callback URLs: `answerUrl` (required),
@@ -91,7 +95,7 @@ state. See `docs/README.md` §5.2.
 SMS events go to the application's `messageUrl` (when set) as Plivo-style
 form/query parameters (`From`, `To`, `MessageUUID`, `Type`, `Direction`, `Status`,
 `Text` inbound, `Units` outbound, `Event`), signed with the V3 headers and the
-platform `CALLBACK_SECRET`; see `docs/README.md` §5.2.2.
+account's callback secret; see `docs/README.md` §5.2.2.
 
 Point the GSM2SIP app at: server = this host, user = `sipUser`, password = `sipPassword`.
 
@@ -160,9 +164,9 @@ inbound/outbound/transfer/hangup, SMS in/out/reports/dedupe, rebinding, auth, st
 
 ## Verification
 
-Use the live API for end-to-end checks: `GET /health`, then `X-API-Key` requests against
-`http://127.0.0.1:3080` (or the `api-testing` MCP). The API refuses to start against an
-un-migrated database.
+Use the live API for end-to-end checks: `GET /health`, then HTTP Basic requests
+(`-u "$AUTH_ID:$AUTH_TOKEN"`) against `http://127.0.0.1:3080` (or the
+`api-testing` MCP). The API refuses to start against an un-migrated database.
 
 The live stack adds Asterisk 22.10.1 + a GSM2SIP gateway: PJSIP Realtime provisions endpoints
 (auth/aor, identified by SIP username), inbound and outbound calls connect and carry media, SMS is

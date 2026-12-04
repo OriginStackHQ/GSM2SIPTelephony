@@ -16,6 +16,7 @@ import {
   type NewMessage,
 } from "@gsm2sip-telephony/database";
 import type { TextMessageReceivedEvent } from "../ari/ari.types.js";
+import { AccountsService } from "../accounts/accounts.service.js";
 import { GatewaysService } from "../gateways/gateways.service.js";
 import type { MessageEvent } from "./message-callback.js";
 import { MessagesService } from "./messages.service.js";
@@ -47,6 +48,7 @@ export class MessageEventsService {
     @InjectDrizzle() private readonly db: Database,
     private readonly gateways: GatewaysService,
     private readonly messages: MessagesService,
+    private readonly accounts: AccountsService,
   ) {}
 
   /**
@@ -77,14 +79,23 @@ export class MessageEventsService {
         `ignoring SMS report id=${id} event=${h["x-sms-event"]}`,
       );
 
-    // Only the gateway that sent the message may report on it.
+    // Only the gateway that sent the message may report on it, and it must
+    // belong to the same account as the message.
     const [owner] = await this.db
-      .select({ sipUser: gateways.sipUser })
+      .select({
+        sipUser: gateways.sipUser,
+        accountId: messages.accountId,
+        gatewayAccountId: gateways.accountId,
+      })
       .from(messages)
       .innerJoin(gateways, eq(messages.gatewayId, gateways.id))
       .where(and(eq(messages.uuid, id), eq(messages.direction, "outbound")))
       .limit(1);
-    if (!owner || owner.sipUser !== sipUser)
+    if (
+      !owner ||
+      owner.sipUser !== sipUser ||
+      owner.accountId !== owner.gatewayAccountId
+    )
       return void this.log.warn(
         `ignoring SMS report id=${id} from ${sipUser}: not the owning gateway`,
       );
@@ -125,7 +136,12 @@ export class MessageEventsService {
     });
     if (!result) return;
     if (result.event)
-      this.messages.notifyCallback(result.app, result.message, result.event);
+      this.messages.notifyCallback(
+        await this.accounts.callbackSecret(result.message.accountId),
+        result.app,
+        result.message,
+        result.event,
+      );
   }
 
   private async onInbound(
@@ -147,10 +163,12 @@ export class MessageEventsService {
 
     const [num] = await this.db
       .select({
+        accountId: numbers.accountId,
         gatewayId: numbers.gatewayId,
         applicationId: numbers.applicationId,
         numberEnabled: numbers.enabled,
         gatewayEnabled: gateways.enabled,
+        gatewayAccountId: gateways.accountId,
         sipUser: gateways.sipUser,
       })
       .from(numbers)
@@ -161,7 +179,8 @@ export class MessageEventsService {
       !num ||
       !num.numberEnabled ||
       !num.gatewayEnabled ||
-      num.sipUser !== sipUser
+      num.sipUser !== sipUser ||
+      num.accountId !== num.gatewayAccountId
     ) {
       this.log.warn(
         `dropping MESSAGE to ${toNumber} from ${sipUser}: ` +
@@ -175,6 +194,7 @@ export class MessageEventsService {
         .insert(messages)
         .values({
           uuid: id,
+          accountId: num.accountId,
           direction: "inbound",
           fromNumber,
           toNumber,
@@ -198,6 +218,7 @@ export class MessageEventsService {
     });
     if (!result) return;
     this.messages.notifyCallback(
+      await this.accounts.callbackSecret(result.message.accountId),
       result.app,
       result.message,
       "message.received",

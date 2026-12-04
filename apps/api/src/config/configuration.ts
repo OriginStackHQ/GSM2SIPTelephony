@@ -3,7 +3,7 @@ import { envSchema } from "./env.validation.js";
 export interface AppConfig {
   port: number;
   logging: { json: boolean };
-  apiKey: string;
+  signup: { enabled: boolean; rateLimit: number; rateTtlMs: number };
   db: { url: string };
   ari: { url: string; user: string; password: string; app: string };
   gateway: { sipPublicHost: string };
@@ -16,8 +16,6 @@ export interface AppConfig {
     allowedHosts: string[];
     allowInsecureWs: boolean;
     answerUrlTimeoutMs: number;
-    /** V3 secret used to sign outbound callbacks (no application row). */
-    callbackSecret: string;
   };
   mediaEdge: { token: string; healthUrl: string };
 }
@@ -27,7 +25,11 @@ export default (): AppConfig => {
   return {
     port: env.PORT,
     logging: { json: env.LOG_JSON },
-    apiKey: env.API_KEY,
+    signup: {
+      enabled: env.SIGNUP_ENABLED,
+      rateLimit: env.SIGNUP_RATE_LIMIT,
+      rateTtlMs: env.SIGNUP_RATE_TTL_MS,
+    },
     db: { url: env.DATABASE_URL },
     ari: {
       url: env.ARI_URL.replace(/\/$/, ""),
@@ -54,7 +56,6 @@ export default (): AppConfig => {
         .filter(Boolean),
       allowInsecureWs: env.ALLOW_INSECURE_WS,
       answerUrlTimeoutMs: env.ANSWER_URL_TIMEOUT_MS,
-      callbackSecret: env.CALLBACK_SECRET,
     },
     mediaEdge: {
       token: env.MEDIA_EDGE_TOKEN ?? "",

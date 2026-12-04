@@ -6,7 +6,7 @@ import {
   OnApplicationBootstrap,
 } from "@nestjs/common";
 import { OnEvent } from "@nestjs/event-emitter";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { isE164 } from "../../common/utils/e164.js";
 import { clampLimit } from "../../common/utils/pagination.js";
 import { sipHa1 } from "../../common/utils/sip-digest.js";
@@ -79,12 +79,13 @@ export class GatewaysService implements OnApplicationBootstrap {
     return { ...rest, endpointState: state };
   }
 
-  async create(dto: CreateGatewayDto) {
+  async create(accountId: string, dto: CreateGatewayDto) {
     let g: Gateway;
     try {
       [g] = await this.db
         .insert(gateways)
         .values({
+          accountId,
           name: dto.name,
           sipUser: dto.sipUser,
           sipPasswordDigest: sipHa1(dto.sipUser, dto.sipPassword),
@@ -104,31 +105,32 @@ export class GatewaysService implements OnApplicationBootstrap {
     return this.view(g);
   }
 
-  async list(limit = 200) {
+  async list(accountId: string, limit = 200) {
     const rows = await this.db
       .select()
       .from(gateways)
+      .where(eq(gateways.accountId, accountId))
       .orderBy(gateways.createdAt)
       .limit(clampLimit(limit));
     return Promise.all(rows.map((g) => this.view(g)));
   }
 
-  async getEntity(id: string) {
+  async getEntity(accountId: string, id: string) {
     const [g] = await this.db
       .select()
       .from(gateways)
-      .where(eq(gateways.id, id))
+      .where(and(eq(gateways.id, id), eq(gateways.accountId, accountId)))
       .limit(1);
     if (!g) throw new NotFoundException("gateway not found");
     return g;
   }
 
-  async get(id: string) {
-    return this.view(await this.getEntity(id));
+  async get(accountId: string, id: string) {
+    return this.view(await this.getEntity(accountId, id));
   }
 
-  async update(id: string, dto: UpdateGatewayDto) {
-    const g = await this.getEntity(id);
+  async update(accountId: string, id: string, dto: UpdateGatewayDto) {
+    const g = await this.getEntity(accountId, id);
     const patch: Partial<NewGateway> = { updatedAt: new Date() };
     if (dto.sipPassword !== undefined)
       patch.sipPasswordDigest = sipHa1(g.sipUser, dto.sipPassword);
@@ -137,7 +139,7 @@ export class GatewaysService implements OnApplicationBootstrap {
     const [updated] = await this.db
       .update(gateways)
       .set(patch)
-      .where(eq(gateways.id, id))
+      .where(and(eq(gateways.id, id), eq(gateways.accountId, accountId)))
       .returning();
     try {
       if (updated.enabled) await this.provisioning.upsert(updated);
@@ -153,8 +155,8 @@ export class GatewaysService implements OnApplicationBootstrap {
     return this.view(updated);
   }
 
-  async remove(id: string) {
-    const g = await this.getEntity(id);
+  async remove(accountId: string, id: string) {
+    const g = await this.getEntity(accountId, id);
     try {
       await this.provisioning.remove(g.sipUser);
     } catch (e) {
@@ -163,7 +165,9 @@ export class GatewaysService implements OnApplicationBootstrap {
         `could not remove Asterisk provisioning: ${(e as Error).message}`,
       );
     }
-    await this.db.delete(gateways).where(eq(gateways.id, id));
+    await this.db
+      .delete(gateways)
+      .where(and(eq(gateways.id, id), eq(gateways.accountId, accountId)));
   }
 
   /**
@@ -195,11 +199,30 @@ export class GatewaysService implements OnApplicationBootstrap {
       if (!/^x-gw-number-\d+$/.test(k) || !isE164(v)) continue;
       const [created] = await this.db
         .insert(numbers)
-        .values({ msisdn: v, gatewayId: g.id, applicationId: null })
+        .values({
+          msisdn: v,
+          accountId: g.accountId,
+          gatewayId: g.id,
+          applicationId: null,
+        })
         .onConflictDoNothing()
         .returning({ msisdn: numbers.msisdn });
-      if (created)
+      if (created) {
         this.log.log(`discovered number ${v} on gateway ${g.sipUser}`);
+        continue;
+      }
+      // The MSISDN is globally unique. A conflict with another account means
+      // two physical SIMs reported the same number: keep the original owner,
+      // but make the operational signal visible.
+      const [existing] = await this.db
+        .select({ accountId: numbers.accountId })
+        .from(numbers)
+        .where(eq(numbers.msisdn, v))
+        .limit(1);
+      if (existing && existing.accountId !== g.accountId)
+        this.log.warn(
+          `number ${v} reported by gateway ${g.sipUser} belongs to another account`,
+        );
     }
   }
 }

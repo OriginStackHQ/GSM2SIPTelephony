@@ -12,6 +12,8 @@ import {
   Query,
 } from "@nestjs/common";
 import { ApiSecurity, ApiTags } from "@nestjs/swagger";
+import { CurrentAccount } from "../../common/decorators/current-account.decorator.js";
+import type { AccountContext } from "../accounts/account-context.js";
 import {
   AddRouteDto,
   CreateApplicationDto,
@@ -20,53 +22,72 @@ import {
 import { ApplicationsService } from "./applications.service.js";
 
 @ApiTags("applications")
-@ApiSecurity("api-key")
+@ApiSecurity("basic-auth")
 @Controller("v1/applications")
 export class ApplicationsController {
   constructor(private readonly svc: ApplicationsService) {}
 
-  @Post() create(@Body() dto: CreateApplicationDto) {
-    return this.svc.create(dto);
+  @Post() create(
+    @CurrentAccount() account: AccountContext,
+    @Body() dto: CreateApplicationDto,
+  ) {
+    return this.svc.create(account.id, dto);
   }
   @Get() list(
+    @CurrentAccount() account: AccountContext,
     @Query("limit", new ParseIntPipe({ optional: true })) limit?: number,
   ) {
-    return this.svc.list(limit);
+    return this.svc.list(account.id, limit);
   }
-  @Get(":id") get(@Param("id", ParseUUIDPipe) id: string) {
-    return this.svc.get(id);
+  @Get(":id") get(
+    @CurrentAccount() account: AccountContext,
+    @Param("id", ParseUUIDPipe) id: string,
+  ) {
+    return this.svc.get(account.id, id);
   }
 
   @Patch(":id")
   update(
+    @CurrentAccount() account: AccountContext,
     @Param("id", ParseUUIDPipe) id: string,
     @Body() dto: UpdateApplicationDto,
   ) {
-    return this.svc.update(id, dto);
+    return this.svc.update(account.id, id, dto);
   }
 
   @Delete(":id")
   @HttpCode(204)
-  remove(@Param("id", ParseUUIDPipe) id: string) {
-    return this.svc.remove(id);
+  remove(
+    @CurrentAccount() account: AccountContext,
+    @Param("id", ParseUUIDPipe) id: string,
+  ) {
+    return this.svc.remove(account.id, id);
   }
 
-  @Get(":id/routes") routes(@Param("id", ParseUUIDPipe) id: string) {
-    return this.svc.listRoutes(id);
+  @Get(":id/routes") routes(
+    @CurrentAccount() account: AccountContext,
+    @Param("id", ParseUUIDPipe) id: string,
+  ) {
+    return this.svc.listRoutes(account.id, id);
   }
 
   @Post(":id/routes")
-  addRoute(@Param("id", ParseUUIDPipe) id: string, @Body() dto: AddRouteDto) {
-    return this.svc.addRoute(id, dto);
+  addRoute(
+    @CurrentAccount() account: AccountContext,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: AddRouteDto,
+  ) {
+    return this.svc.addRoute(account.id, id, dto);
   }
 
   @Delete(":id/routes")
   @HttpCode(204)
   removeRoute(
+    @CurrentAccount() account: AccountContext,
     @Param("id", ParseUUIDPipe) id: string,
     @Query("msisdn") msisdn: string,
     @Query("direction") direction: string,
   ) {
-    return this.svc.removeRoute(id, msisdn, direction);
+    return this.svc.removeRoute(account.id, id, msisdn, direction);
   }
 }

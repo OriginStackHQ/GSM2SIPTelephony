@@ -7,7 +7,7 @@ export interface SignedCallback {
   headers: Record<string, string>;
 }
 
-/** V3 request signing with the platform callback secret. */
+/** V3 request signing with the account's callback secret. */
 @Injectable()
 export class CallbackSigner {
   sign(

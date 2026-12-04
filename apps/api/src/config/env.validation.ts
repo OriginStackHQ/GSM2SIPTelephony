@@ -24,9 +24,14 @@ export const envSchema = z
         "must be a postgresql:// URL",
       ),
 
-    API_KEY: z.string().min(16),
-    /** V3 secret used to sign outbound answer/ring/hangup callbacks. */
-    CALLBACK_SECRET: z.string().min(32),
+    /** Public `POST /v1/accounts`; set false to make signup operator-only. */
+    SIGNUP_ENABLED: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((v) => v === "true"),
+    /** Signup throttle, per client IP (millisecond TTL). */
+    SIGNUP_RATE_LIMIT: z.coerce.number().int().positive().default(5),
+    SIGNUP_RATE_TTL_MS: z.coerce.number().int().positive().default(3_600_000),
 
     ARI_URL: z.url().default("http://localhost:8088"),
     ARI_USER: z.string().default("control"),

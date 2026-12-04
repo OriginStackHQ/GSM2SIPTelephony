@@ -1,4 +1,5 @@
 import { Module } from "@nestjs/common";
+import { AccountsModule } from "../accounts/accounts.module.js";
 import { CallbacksModule } from "../callbacks/callbacks.module.js";
 import { MediaEdgeGuard } from "../../common/guards/media-edge.guard.js";
 import { ApplicationsModule } from "../applications/applications.module.js";
@@ -16,7 +17,12 @@ import { InternalCallsController } from "./internal-calls.controller.js";
 import { AnswerUrlService } from "./answer-url.service.js";
 
 @Module({
-  imports: [ApplicationsModule, MediaGrantsModule, CallbacksModule],
+  imports: [
+    AccountsModule,
+    ApplicationsModule,
+    MediaGrantsModule,
+    CallbacksModule,
+  ],
   controllers: [CallsController, InternalCallsController],
   providers: [
     CallsService,

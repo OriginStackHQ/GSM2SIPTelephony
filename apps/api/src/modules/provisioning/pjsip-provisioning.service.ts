@@ -48,11 +48,12 @@ export class PjsipProvisioningService {
           password=NULL
       `);
       await tx.execute(sql`
-        INSERT INTO ps_aors (id, max_contacts, maximum_expiration, remove_existing, qualify_frequency)
-        VALUES (${id}, 1, 120, 'yes', 30)
+        INSERT INTO ps_aors (id, max_contacts, maximum_expiration, minimum_expiration, remove_existing, qualify_frequency)
+        VALUES (${id}, 1, 600, 600, 'yes', 30)
         ON CONFLICT (id) DO UPDATE SET
           max_contacts=EXCLUDED.max_contacts,
           maximum_expiration=EXCLUDED.maximum_expiration,
+          minimum_expiration=EXCLUDED.minimum_expiration,
           remove_existing=EXCLUDED.remove_existing,
           qualify_frequency=EXCLUDED.qualify_frequency
       `);

@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { isE164 } from "../../common/utils/e164.js";
 import { clampLimit } from "../../common/utils/pagination.js";
 import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
@@ -23,30 +23,35 @@ import { CreateNumberDto, UpdateNumberDto } from "./dto/numbers.dto.js";
 export class NumbersService {
   constructor(@InjectDrizzle() private readonly db: Database) {}
 
-  private async assertApp(id: string) {
+  private async assertApp(accountId: string, id: string) {
     const [app] = await this.db
       .select({ id: applications.id })
       .from(applications)
-      .where(eq(applications.id, id))
+      .where(
+        and(eq(applications.id, id), eq(applications.accountId, accountId)),
+      )
       .limit(1);
     if (!app) throw new BadRequestException("applicationId does not exist");
   }
 
-  async create(dto: CreateNumberDto) {
+  async create(accountId: string, dto: CreateNumberDto) {
     const [gateway] = await this.db
       .select({ id: gateways.id })
       .from(gateways)
-      .where(eq(gateways.id, dto.gatewayId))
+      .where(
+        and(eq(gateways.id, dto.gatewayId), eq(gateways.accountId, accountId)),
+      )
       .limit(1);
     if (!gateway) throw new BadRequestException("gatewayId does not exist");
 
-    if (dto.applicationId) await this.assertApp(dto.applicationId);
+    if (dto.applicationId) await this.assertApp(accountId, dto.applicationId);
 
     try {
       const [created] = await this.db
         .insert(numbers)
         .values({
           msisdn: dto.msisdn,
+          accountId,
           gatewayId: dto.gatewayId,
           applicationId: dto.applicationId ?? null,
         })
@@ -57,32 +62,37 @@ export class NumbersService {
     }
   }
 
-  list(gatewayId?: string, limit = 200) {
+  list(accountId: string, gatewayId?: string, limit = 200) {
     return this.db
       .select()
       .from(numbers)
-      .where(gatewayId ? eq(numbers.gatewayId, gatewayId) : undefined)
+      .where(
+        and(
+          eq(numbers.accountId, accountId),
+          gatewayId ? eq(numbers.gatewayId, gatewayId) : undefined,
+        ),
+      )
       .orderBy(asc(numbers.createdAt))
       .limit(clampLimit(limit));
   }
 
-  async get(msisdn: string) {
+  async get(accountId: string, msisdn: string) {
     if (!isE164(msisdn)) throw new BadRequestException("msisdn must be +E.164");
     const [n] = await this.db
       .select()
       .from(numbers)
-      .where(eq(numbers.msisdn, msisdn))
+      .where(and(eq(numbers.msisdn, msisdn), eq(numbers.accountId, accountId)))
       .limit(1);
     if (!n) throw new NotFoundException("number not found");
     return n;
   }
 
   /** PLAN §5: a number has exactly one active application; this is just a row update. */
-  async update(msisdn: string, dto: UpdateNumberDto) {
-    await this.get(msisdn);
+  async update(accountId: string, msisdn: string, dto: UpdateNumberDto) {
+    await this.get(accountId, msisdn);
     const patch: Partial<NewNumber> = { updatedAt: new Date() };
     if (dto.applicationId !== undefined) {
-      if (dto.applicationId) await this.assertApp(dto.applicationId);
+      if (dto.applicationId) await this.assertApp(accountId, dto.applicationId);
       patch.applicationId = dto.applicationId;
     }
     if (dto.enabled !== undefined) patch.enabled = dto.enabled;
@@ -90,13 +100,15 @@ export class NumbersService {
     const [n] = await this.db
       .update(numbers)
       .set(patch)
-      .where(eq(numbers.msisdn, msisdn))
+      .where(and(eq(numbers.msisdn, msisdn), eq(numbers.accountId, accountId)))
       .returning();
     return n;
   }
 
-  async remove(msisdn: string) {
-    await this.get(msisdn);
-    await this.db.delete(numbers).where(eq(numbers.msisdn, msisdn));
+  async remove(accountId: string, msisdn: string) {
+    await this.get(accountId, msisdn);
+    await this.db
+      .delete(numbers)
+      .where(and(eq(numbers.msisdn, msisdn), eq(numbers.accountId, accountId)));
   }
 }

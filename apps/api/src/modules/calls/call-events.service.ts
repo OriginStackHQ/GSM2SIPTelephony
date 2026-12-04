@@ -16,6 +16,7 @@ import {
   type Application,
   type NumberEntity,
 } from "@gsm2sip-telephony/database";
+import { AccountsService } from "../accounts/accounts.service.js";
 import { AriClient } from "../ari/ari.client.js";
 import type {
   ChannelDestroyedEvent,
@@ -47,6 +48,7 @@ export class CallEventsService {
     private readonly life: CallLifecycleService,
     private readonly origination: CallOriginationService,
     private readonly mediaFactory: CallMediaFactory,
+    private readonly accounts: AccountsService,
   ) {}
 
   @OnEvent("ari.StasisStart")
@@ -133,25 +135,41 @@ export class CallEventsService {
       app = row?.application ?? undefined;
     }
 
+    // No gateway means no account to own the row: log and hang up without
+    // persisting anything (every call row has a NOT NULL account_id).
+    if (!gateway) {
+      this.log.warn(
+        `inbound call to ${to} via unknown endpoint ${endpoint}; hangup 21`,
+      );
+      await this.ari.hangup(gsmChannelId, 21);
+      return;
+    }
+
+    // Never attribute another tenant's number or application to this
+    // gateway's account, even on the failed row.
+    const ownNumber =
+      num && num.accountId === gateway.accountId ? num : undefined;
+    const ownApp = app && app.accountId === gateway.accountId ? app : undefined;
+
     const base = {
       uuid: callUuid,
+      accountId: gateway.accountId,
       direction: "inbound" as const,
       fromNumber: from || "unknown",
       toNumber: to || "unknown",
-      number: num?.msisdn ?? null,
-      gatewayId: gateway?.id ?? num?.gatewayId ?? null,
-      applicationId: app?.id ?? null,
+      number: ownNumber?.msisdn,
+      gatewayId: gateway.id,
+      applicationId: ownApp?.id,
     };
 
     if (
-      !gateway ||
-      !num?.enabled ||
-      num.gatewayId !== gateway.id ||
-      !app?.enabled
+      !gateway.enabled ||
+      !ownNumber?.enabled ||
+      ownNumber.gatewayId !== gateway.id ||
+      !ownApp?.enabled
     ) {
       await this.db.insert(calls).values({
         ...base,
-        gatewayId: gateway?.id ?? null,
         status: "failed",
         hangupSource: "unrouted",
         hangupCause: 21,
@@ -159,7 +177,7 @@ export class CallEventsService {
       });
       this.log.warn(
         `unrouted inbound call to ${to} via ${endpoint}: ` +
-          "unknown number/gateway, gateway mismatch, or disabled app; hangup 21",
+          "unknown number, gateway/account mismatch, or disabled gateway/number/app; hangup 21",
       );
       await this.ari.hangup(gsmChannelId, 21);
       return;
@@ -170,7 +188,10 @@ export class CallEventsService {
       direction: "inbound",
       gsmChannelId,
       appChannelId: `app-${callUuid}`,
-      media: this.mediaFactory.fromApplication(app),
+      media: this.mediaFactory.fromApplication(
+        ownApp,
+        await this.accounts.callbackSecret(gateway.accountId),
+      ),
       gateway,
       fromNumber: from,
       toNumber: to,
@@ -226,7 +247,7 @@ export class CallEventsService {
       if (session.ended) await this.ari.hangup(session.appChannelId, 16);
     } catch (e) {
       this.log.error(
-        `application leg refused for ${app.name}: ${(e as Error).message}`,
+        `application leg refused for ${ownApp.name}: ${(e as Error).message}`,
       );
       await this.life.safeFinalize(session, {
         cause: 38,

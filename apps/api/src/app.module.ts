@@ -5,11 +5,12 @@ import { EventEmitterModule } from "@nestjs/event-emitter";
 import { ScheduleModule } from "@nestjs/schedule";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 import { ZodValidationPipe } from "nestjs-zod";
-import { ApiKeyGuard } from "./common/guards/api-key.guard.js";
+import { AccountAuthGuard } from "./common/guards/account-auth.guard.js";
 import { RequestIdMiddleware } from "./common/logging/request-id.middleware.js";
 import configuration from "./config/configuration.js";
 import { envSchema } from "./config/env.validation.js";
 import { DatabaseModule } from "./database/database.module.js";
+import { AccountsModule } from "./modules/accounts/accounts.module.js";
 import { ApplicationsModule } from "./modules/applications/applications.module.js";
 import { AriModule } from "./modules/ari/ari.module.js";
 import { CallsModule } from "./modules/calls/calls.module.js";
@@ -37,6 +38,7 @@ import { RootController } from "./root.controller.js";
     // Control-owned and Asterisk `ps_*` tables are created by the one-shot
     // `db-migrate` service (`packages/database/migrations`), not by this app.
     DatabaseModule,
+    AccountsModule,
     AriModule,
     GatewaysModule,
     NumbersModule,
@@ -52,7 +54,7 @@ import { RootController } from "./root.controller.js";
     // tests (the docs' recommended pattern) instead of only in main.ts.
     { provide: APP_PIPE, useClass: ZodValidationPipe },
     { provide: APP_GUARD, useClass: ThrottlerGuard },
-    { provide: APP_GUARD, useClass: ApiKeyGuard },
+    { provide: APP_GUARD, useClass: AccountAuthGuard },
   ],
   controllers: [RootController],
 })

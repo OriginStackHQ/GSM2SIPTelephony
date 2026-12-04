@@ -1,7 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
 import type { Application } from "@gsm2sip-telephony/database";
-import { AppConfig } from "../../config/configuration.js";
 import type { CallbackMethod } from "../callbacks/callback-types.js";
 import { normalizeExtraHeaders } from "./extra-headers.js";
 
@@ -26,7 +24,7 @@ export interface CallMedia {
   hangupMethod: CallbackMethod;
   messageUrl: string | null;
   messageMethod: CallbackMethod;
-  /** Platform V3 secret (`CALLBACK_SECRET`). */
+  /** The owning account's V3 callback signing secret. */
   callbackSecret: string;
   /** Per-call `extraHeaders` for outbound; null for inbound. */
   extraHeaders: string | null;
@@ -48,16 +46,8 @@ export interface OutboundMediaInput {
 
 @Injectable()
 export class CallMediaFactory {
-  private readonly callbackSecret: string;
-
-  constructor(config: ConfigService<AppConfig, true>) {
-    this.callbackSecret = config.getOrThrow("security.callbackSecret", {
-      infer: true,
-    });
-  }
-
   /** Inbound calls and transfers: the application row owns the media config. */
-  fromApplication(app: Application): CallMedia {
+  fromApplication(app: Application, callbackSecret: string): CallMedia {
     return {
       id: app.id,
       name: app.name,
@@ -69,7 +59,7 @@ export class CallMediaFactory {
       hangupMethod: app.hangupMethod ?? "POST",
       messageUrl: app.messageUrl,
       messageMethod: app.messageMethod ?? "POST",
-      callbackSecret: this.callbackSecret,
+      callbackSecret,
       extraHeaders: null,
       ringUrl: null,
       ringMethod: "POST",
@@ -77,7 +67,7 @@ export class CallMediaFactory {
   }
 
   /** Outbound calls: Plivo/Vobiz-shaped, websocket media only. */
-  fromOutbound(input: OutboundMediaInput): CallMedia {
+  fromOutbound(input: OutboundMediaInput, callbackSecret: string): CallMedia {
     return {
       id: null,
       name: "outbound",
@@ -89,7 +79,7 @@ export class CallMediaFactory {
       hangupMethod: input.hangupMethod ?? "POST",
       messageUrl: null,
       messageMethod: "POST",
-      callbackSecret: this.callbackSecret,
+      callbackSecret,
       // Canonical internal form: the DTO accepts the `;`-separated wire form too.
       extraHeaders: normalizeExtraHeaders(input.extraHeaders),
       ringUrl: input.ringUrl ?? null,

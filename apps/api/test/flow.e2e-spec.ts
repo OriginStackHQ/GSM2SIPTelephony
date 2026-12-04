@@ -17,8 +17,6 @@ import { FakeAri } from "./support/fake-ari.js";
 import { waitFor } from "./support/wait-for.js";
 
 const d = process.env.E2E_DATABASE_URL ? describe : describe.skip;
-const API_KEY = "test-api-key-0123456789";
-const CALLBACK_SECRET = "test-callback-secret-0123456789abcdef";
 
 d("control plane flow", () => {
   let app: INestApplication;
@@ -32,22 +30,45 @@ d("control plane flow", () => {
     body: string;
   }[] = [];
   let appASecret = "";
+  let authA = "";
+  let authB = "";
+  let accountAId = "";
+  let accountBId = "";
 
   const q = async (text: string, params: unknown[] = []) =>
     (await pool.query(text, params)).rows as any[];
   const ari = new FakeAri();
 
+  const basic = (credentials: string) =>
+    `Basic ${Buffer.from(credentials).toString("base64")}`;
+
+  const signup = async (
+    name: string,
+    email = `${name.toLowerCase().replace(/\s+/g, "-")}@example.test`,
+  ) => {
+    const r = await fetch(base + "/v1/accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, email }),
+    });
+    const text = await r.text();
+    return {
+      status: r.status,
+      body: text ? JSON.parse(text) : undefined,
+    };
+  };
+
   const api = async (
     method: string,
     path: string,
     body?: unknown,
-    key = API_KEY,
+    credentials: string | null = authA,
   ) => {
     const r = await fetch(base + path, {
       method,
       headers: {
         "Content-Type": "application/json",
-        ...(key ? { "X-API-Key": key } : {}),
+        ...(credentials ? { Authorization: basic(credentials) } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
     });
@@ -58,6 +79,16 @@ d("control plane flow", () => {
       headers: r.headers,
     };
   };
+
+  /** Status-only call; keeps negative assertions one line each. */
+  const apiStatus = (
+    method: string,
+    path: string,
+    body?: unknown,
+    credentials: string | null = authA,
+  ) => api(method, path, body, credentials).then((r) => r.status);
+
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   const NUMBER = "+919876543210";
   const NUMBER_2 = "+919876543211";
@@ -88,8 +119,7 @@ d("control plane flow", () => {
     await new Promise<void>((r) => answerServer.listen(0, "127.0.0.1", r));
     answerBase = `http://127.0.0.1:${(answerServer.address() as AddressInfo).port}`;
     Object.assign(process.env, {
-      API_KEY,
-      CALLBACK_SECRET: "test-callback-secret-0123456789abcdef",
+      SIGNUP_ENABLED: "true",
       DATABASE_URL: process.env.E2E_DATABASE_URL,
       ARI_URL: `http://127.0.0.1:${ari.port}`,
       ARI_USER: "u",
@@ -124,8 +154,17 @@ d("control plane flow", () => {
       connectionString: process.env.E2E_DATABASE_URL,
     });
     await q(
-      "TRUNCATE media_grants, calls, messages, routes, numbers, applications, gateways, ps_endpoint_id_ips, ps_endpoints, ps_aors, ps_auths, ps_contacts CASCADE",
+      "TRUNCATE accounts, media_grants, calls, messages, routes, numbers, applications, gateways, ps_endpoint_id_ips, ps_endpoints, ps_aors, ps_auths, ps_contacts CASCADE",
     );
+    const a = await signup("Account A");
+    const b = await signup("Account B");
+    if (a.status !== 201 || b.status !== 201)
+      throw new Error(`signup failed: ${a.status}/${b.status}`);
+    accountAId = a.body.id;
+    authA = `${a.body.authId}:${a.body.authToken}`;
+    appASecret = a.body.callbackSecret;
+    accountBId = b.body.id;
+    authB = `${b.body.authId}:${b.body.authToken}`;
     await waitFor(() => ari.connected, "ARI websocket");
   }, 90_000);
 
@@ -139,31 +178,69 @@ d("control plane flow", () => {
   const last = (m: string, re: RegExp) => ari.find(m, re).at(-1)!;
 
   // ---------------------------------------------------------------- auth
-  it("rejects requests without the API key, allows /health", async () => {
-    expect((await api("GET", "/v1/gateways", undefined, "")).status).toBe(401);
-    expect((await api("GET", "/health", undefined, "")).status).toBe(200);
+  it("requires Basic credentials but leaves /health public", async () => {
+    expect(await apiStatus("GET", "/v1/gateways", undefined, null)).toBe(401);
+    expect(await apiStatus("GET", "/health", undefined, null)).toBe(200);
+  });
+
+  it("rejects the legacy X-API-Key header", async () => {
+    const r = await fetch(base + "/v1/gateways", {
+      headers: { "X-API-Key": "anything" },
+    });
+    expect(r.status).toBe(401);
+  });
+
+  it("signup issues credentials and /me never exposes secrets", async () => {
+    expect(authA).toMatch(/^AC[A-Z0-9]+:/);
+    const me = await api("GET", "/v1/accounts/me");
+    expect(me.status).toBe(200);
+    expect(me.body).toMatchObject({
+      id: accountAId,
+      name: "Account A",
+      email: "account-a@example.test",
+      status: "active",
+    });
+    for (const field of [
+      "authToken",
+      "authTokenHash",
+      "callbackSecret",
+      "callbackSecretEnc",
+    ])
+      expect(me.body[field]).toBeUndefined();
+  });
+
+  it("requires an email at signup", async () => {
+    const r = await fetch(base + "/v1/accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "No Email" }),
+    });
+    expect(r.status).toBe(400);
   });
 
   it("assigns X-Request-Id, echoes a valid one, and replaces an unsafe one", async () => {
     const uuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-    const generated = await api("GET", "/health", undefined, "");
+    const generated = await api("GET", "/health", undefined, null);
     expect(generated.headers.get("x-request-id")).toMatch(uuid);
 
-    // Middleware runs before the API-key guard, so a 401 is traceable too.
-    const unauthorized = await api("GET", "/v1/gateways", undefined, "");
+    // Middleware runs before the auth guard, so a 401 is traceable too.
+    const unauthorized = await api("GET", "/v1/gateways", undefined, null);
     expect(unauthorized.status).toBe(401);
     expect(unauthorized.headers.get("x-request-id")).toMatch(uuid);
 
     const echoed = await fetch(base + "/v1/gateways", {
-      headers: { "X-API-Key": API_KEY, "X-Request-Id": "req-e2e-123" },
+      headers: {
+        Authorization: basic(authA),
+        "X-Request-Id": "req-e2e-123",
+      },
     });
     expect(echoed.status).toBe(200);
     expect(echoed.headers.get("x-request-id")).toBe("req-e2e-123");
 
     const replaced = await fetch(base + "/v1/gateways", {
-      headers: { "X-API-Key": API_KEY, "X-Request-Id": "bad id" },
+      headers: { Authorization: basic(authA), "X-Request-Id": "bad id" },
     });
     expect(replaced.headers.get("x-request-id")).toMatch(uuid);
   });
@@ -315,7 +392,6 @@ d("control plane flow", () => {
     });
     expect([a.status, b.status]).toEqual([201, 201]);
     appA = a.body.id;
-    appASecret = CALLBACK_SECRET;
     appB = b.body.id;
     expect(
       (
@@ -360,6 +436,70 @@ d("control plane flow", () => {
         })
       ).status,
     ).toBe(201);
+  });
+
+  it("account B is fully isolated from account A resources", async () => {
+    expect(
+      (await api("GET", "/v1/accounts/me", undefined, authB)).body.id,
+    ).toBe(accountBId);
+    for (const path of ["/v1/gateways", "/v1/applications", "/v1/numbers"])
+      expect((await api("GET", path, undefined, authB)).body).toEqual([]);
+
+    // Direct reads/writes on A's resources look identical to missing ones.
+    const numberPath = `/v1/numbers/${encodeURIComponent(NUMBER)}`;
+    expect(
+      await apiStatus("GET", `/v1/gateways/${gatewayId}`, undefined, authB),
+    ).toBe(404);
+    expect(
+      await apiStatus("GET", `/v1/applications/${appA}`, undefined, authB),
+    ).toBe(404);
+    expect(await apiStatus("GET", numberPath, undefined, authB)).toBe(404);
+    expect(
+      await apiStatus("PATCH", numberPath, { enabled: false }, authB),
+    ).toBe(404);
+
+    // A's resources cannot be referenced from B's create paths either.
+    expect(
+      await apiStatus(
+        "POST",
+        `/v1/applications/${appA}/routes`,
+        { msisdn: NUMBER, direction: "outbound" },
+        authB,
+      ),
+    ).toBe(404);
+    expect(
+      await apiStatus(
+        "POST",
+        "/v1/numbers",
+        { msisdn: "+919876500001", gatewayId },
+        authB,
+      ),
+    ).toBe(400);
+    expect(
+      await apiStatus(
+        "POST",
+        "/v1/messages",
+        {
+          fromNumber: NUMBER,
+          toNumber: CALLER,
+          text: "x",
+          applicationId: appA,
+        },
+        authB,
+      ),
+    ).toBe(404);
+    expect(
+      await apiStatus(
+        "POST",
+        "/v1/calls",
+        {
+          fromNumber: NUMBER,
+          toNumber: CALLER,
+          answerUrl: `${answerBase}/answer`,
+        },
+        authB,
+      ),
+    ).toBe(404);
   });
 
   // ---------------------------------------------------------------- M2 inbound
@@ -459,6 +599,23 @@ d("control plane flow", () => {
     expect(del.query.reason_code).toBe("21");
     const calls = (await api("GET", "/v1/calls?status=failed")).body;
     expect(calls.some((c: any) => c.hangupSource === "unrouted")).toBe(true);
+  });
+
+  it("inbound from an unknown gateway is hung up and never persisted", async () => {
+    const before = (await q(`SELECT count(*)::int c FROM calls`))[0].c;
+    ari.calls.length = 0;
+    ari.emit({
+      type: "StasisStart",
+      args: ["inbound", NUMBER, CALLER, "PJSIP/9999"],
+      channel: { id: "gsm-in-unknown", name: "x", state: "Ring" },
+    });
+    const del = await waitFor(
+      () => ari.find("DELETE", /channels\/gsm-in-unknown/)[0],
+      "hangup",
+    );
+    expect(del.query.reason_code).toBe("21");
+    await sleep(100);
+    expect((await q(`SELECT count(*)::int c FROM calls`))[0].c).toBe(before);
   });
 
   it("inbound: a call arriving through another gateway is unrouted (no cross-gateway spoofing)", async () => {
@@ -656,7 +813,7 @@ d("control plane flow", () => {
       cause_txt: "x",
       channel: { id: `app-${outUuid}`, name: "x", state: "Up" },
     });
-    await new Promise((r) => setTimeout(r, 150));
+    await sleep(150);
     const c = (await api("GET", `/v1/calls/${outUuid}?status=live`)).body;
     expect(c.status).toBe("in-progress");
     expect(c.applicationId).toBe(appB);
@@ -714,7 +871,7 @@ d("control plane flow", () => {
           answerUrl: `${answerBase}/answer`,
         })
       ).status,
-    ).toBe(400); // unknown number
+    ).toBe(404); // unknown number
   });
 
   // ---------------------------------------------------------------- M4 SMS
@@ -754,7 +911,7 @@ d("control plane flow", () => {
       body: "hello \u0928\u092e\u0938\u094d\u0924\u0947",
       createdAt: "2026-11-24T15:55:06.000Z",
     });
-    await new Promise((r) => setTimeout(r, 150));
+    await sleep(150);
     expect(
       (await q(`SELECT count(*)::int c FROM messages WHERE uuid=$1`, [id]))[0]
         .c,
@@ -824,7 +981,7 @@ d("control plane flow", () => {
       reportedAt: "2026-11-24T15:56:00.000Z",
     });
     report("submitted"); // late / retried report must not regress
-    await new Promise((r) => setTimeout(r, 150));
+    await sleep(150);
     expect(await status()).toBe("delivered");
   });
 
@@ -929,10 +1086,10 @@ d("control plane flow", () => {
     const staleId = "11111111-1111-4111-8111-111111111111";
     const freshId = "22222222-2222-4222-8222-222222222222";
     await q(
-      `INSERT INTO messages (uuid, direction, from_number, to_number, body, status, created_at, updated_at)
-       VALUES ($1, 'outbound', $2, $3, 'stale', 'queued', now() - interval '26 hours', now()),
-              ($4, 'outbound', $2, $3, 'fresh', 'queued', now(), now())`,
-      [staleId, NUMBER, CALLER, freshId],
+      `INSERT INTO messages (uuid, account_id, direction, from_number, to_number, body, status, created_at, updated_at)
+       VALUES ($1, $2, 'outbound', $3, $4, 'stale', 'queued', now() - interval '26 hours', now()),
+              ($5, $2, 'outbound', $3, $4, 'fresh', 'queued', now(), now())`,
+      [staleId, accountAId, NUMBER, CALLER, freshId],
     );
     const { MessageSweeperService } =
       await import("../src/modules/messages/message-sweeper.service.js");
@@ -957,7 +1114,7 @@ d("control plane flow", () => {
           applicationId: appA,
         })
       ).status,
-    ).toBe(400);
+    ).toBe(404);
     expect(
       (
         await api("POST", "/v1/messages", {
@@ -1041,6 +1198,27 @@ d("control plane flow", () => {
     );
   });
 
+  it("rotating an account token invalidates the old credential immediately", async () => {
+    const old = authB;
+    const { body } = await api("POST", "/v1/accounts/me/token", undefined, old);
+    expect(body.authToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const authId = old.slice(0, old.indexOf(":"));
+    authB = `${authId}:${body.authToken}`;
+    expect(await apiStatus("GET", "/v1/accounts/me", undefined, old)).toBe(401);
+    expect(await apiStatus("GET", "/v1/accounts/me", undefined, authB)).toBe(
+      200,
+    );
+  });
+
+  it("closing an account rejects its credentials", async () => {
+    expect(
+      await apiStatus("POST", "/v1/accounts/me/close", undefined, authB),
+    ).toBe(200);
+    expect(await apiStatus("GET", "/v1/accounts/me", undefined, authB)).toBe(
+      401,
+    );
+  });
+
   // ---------------------------------------------------------------- restart safety
   it("disabling a gateway removes its realtime rows", async () => {
     expect(
@@ -1065,10 +1243,10 @@ d("control plane flow", () => {
     const liveId = "44444444-4444-4444-8444-444444444444";
     const doneId = "55555555-5555-4555-8555-555555555555";
     await q(
-      `INSERT INTO calls (uuid, direction, from_number, to_number, status, started_at, ended_at)
-       VALUES ($1, 'outbound', $2, $3, 'in-progress', now() - interval '100 days', NULL),
-              ($4, 'outbound', $2, $3, 'completed', now() - interval '100 days', now() - interval '100 days')`,
-      [liveId, NUMBER, CALLER, doneId],
+      `INSERT INTO calls (uuid, account_id, direction, from_number, to_number, status, started_at, ended_at)
+       VALUES ($1, $2, 'outbound', $3, $4, 'in-progress', now() - interval '100 days', NULL),
+              ($5, $2, 'outbound', $3, $4, 'completed', now() - interval '100 days', now() - interval '100 days')`,
+      [liveId, accountAId, NUMBER, CALLER, doneId],
     );
     const { RetentionService } =
       await import("../src/modules/retention/retention.service.js");

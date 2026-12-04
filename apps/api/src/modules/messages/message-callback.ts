@@ -27,7 +27,7 @@ export type MessageEvent =
   | "message.received";
 
 /** Our event names map to the outbound `Status` values (`sent` included). */
-const MESSAGE_STATUS: Record<string, string> = {
+const MESSAGE_STATUS: Record<MessageEvent, string> = {
   "message.initiated": "queued",
   "message.sent": "sent",
   "message.submitted": "submitted",
@@ -50,7 +50,7 @@ export function messageCallback(
     Type: "sms",
     Direction: message.direction,
     Event: event,
-    Status: MESSAGE_STATUS[event] ?? message.status,
+    Status: MESSAGE_STATUS[event],
     ...(outbound ? { Units: message.parts ?? 1 } : {}),
     ...(outbound ? {} : { Text: message.body ?? "" }),
     ...(message.error ? { ErrorReason: message.error } : {}),

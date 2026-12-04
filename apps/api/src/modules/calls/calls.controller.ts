@@ -15,23 +15,29 @@ import {
 import { ApiSecurity, ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 import { CALL_STATUSES, type CallStatus } from "@gsm2sip-telephony/database";
+import { CurrentAccount } from "../../common/decorators/current-account.decorator.js";
+import type { AccountContext } from "../accounts/account-context.js";
 import { CreateCallDto, TransferCallDto } from "./dto/calls.dto.js";
 import { CallsService } from "./calls.service.js";
 
 @ApiTags("calls")
-@ApiSecurity("api-key")
+@ApiSecurity("basic-auth")
 @Controller("v1/calls")
 export class CallsController {
   constructor(private readonly svc: CallsService) {}
 
   @Post()
   @HttpCode(201)
-  create(@Body() dto: CreateCallDto) {
-    return this.svc.create(dto);
+  create(
+    @CurrentAccount() account: AccountContext,
+    @Body() dto: CreateCallDto,
+  ) {
+    return this.svc.create(account.id, dto);
   }
 
   @Get()
   async list(
+    @CurrentAccount() account: AccountContext,
     @Query("limit", new ParseIntPipe({ optional: true }))
     limit: number | undefined,
     @Query("status") status: string | undefined,
@@ -49,6 +55,7 @@ export class CallsController {
     }
 
     const page = await this.svc.list(
+      account.id,
       limit,
       status as CallStatus | "live" | undefined,
       cursor,
@@ -59,6 +66,7 @@ export class CallsController {
 
   @Get(":uuid")
   get(
+    @CurrentAccount() account: AccountContext,
     @Param("uuid", ParseUUIDPipe) uuid: string,
     @Query("status") status?: string,
   ) {
@@ -66,21 +74,25 @@ export class CallsController {
       throw new BadRequestException("status must be live");
     }
 
-    return this.svc.get(uuid, { live: status === "live" });
+    return this.svc.get(account.id, uuid, { live: status === "live" });
   }
 
   @Post(":uuid")
   @HttpCode(200)
   transfer(
+    @CurrentAccount() account: AccountContext,
     @Param("uuid", ParseUUIDPipe) uuid: string,
     @Body() dto: TransferCallDto,
   ) {
-    return this.svc.transfer(uuid, dto);
+    return this.svc.transfer(account.id, uuid, dto);
   }
 
   @Delete(":uuid")
   @HttpCode(204)
-  hangup(@Param("uuid", ParseUUIDPipe) uuid: string) {
-    return this.svc.hangup(uuid);
+  hangup(
+    @CurrentAccount() account: AccountContext,
+    @Param("uuid", ParseUUIDPipe) uuid: string,
+  ) {
+    return this.svc.hangup(account.id, uuid);
   }
 }

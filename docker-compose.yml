@@ -43,8 +43,8 @@ services:
         condition: service_healthy
       db-migrate:
         condition: service_completed_successfully
-    # Explicit allowlist: Asterisk must not receive API_KEY, CALLBACK_SECRET or
-    # WS_CREDENTIAL_KEY from .env.
+    # Explicit allowlist: Asterisk must not receive WS_CREDENTIAL_KEY or the
+    # control API's account credentials from .env.
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_USER: ${POSTGRES_USER}
@@ -85,8 +85,9 @@ services:
     environment:
       PORT: 3080
       LOG_JSON: ${LOG_JSON:-true}
-      API_KEY: ${API_KEY}
-      CALLBACK_SECRET: ${CALLBACK_SECRET}
+      SIGNUP_ENABLED: ${SIGNUP_ENABLED:-true}
+      SIGNUP_RATE_LIMIT: ${SIGNUP_RATE_LIMIT:-5}
+      SIGNUP_RATE_TTL_MS: ${SIGNUP_RATE_TTL_MS:-3600000}
       # Keep the password URL-safe (encode @ : / # %); it is interpolated into this URL.
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       ARI_URL: http://asterisk:8088

@@ -29,8 +29,8 @@ const httpUrl = z
 
 /**
  * Outbound call media: the caller supplies the answer
- * URL and the ring/hangup URLs. There is no application id, target type, or
- * callback secret; the service uses its platform `CALLBACK_SECRET`.
+ * URL and the ring/hangup URLs. There is no application id or target type; the
+ * service signs callbacks with the authenticated account's secret.
  */
 export const createCallSchema = z
   .strictObject({

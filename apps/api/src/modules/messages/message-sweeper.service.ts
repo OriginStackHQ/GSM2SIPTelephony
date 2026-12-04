@@ -10,6 +10,7 @@ import {
   type Application,
   type Message,
 } from "@gsm2sip-telephony/database";
+import { AccountsService } from "../accounts/accounts.service.js";
 import { MessagesService } from "./messages.service.js";
 
 /**
@@ -29,6 +30,7 @@ export class MessageSweeperService implements OnApplicationBootstrap {
   constructor(
     @InjectDrizzle() private readonly db: Database,
     private readonly messages: MessagesService,
+    private readonly accounts: AccountsService,
   ) {}
 
   onApplicationBootstrap() {
@@ -73,7 +75,12 @@ export class MessageSweeperService implements OnApplicationBootstrap {
     });
     if (!stale.length) return;
     for (const { message, app } of stale)
-      this.messages.notifyCallback(app, message, "message.failed");
+      this.messages.notifyCallback(
+        await this.accounts.callbackSecret(message.accountId),
+        app,
+        message,
+        "message.failed",
+      );
     this.log.warn(`marked ${stale.length} stale queued SMS as failed`);
   }
 }

@@ -93,7 +93,10 @@ export class ApplicationsService {
     setUrlPolicy({ allowInsecure: this.allowInsecureWs });
   }
 
-  async create(dto: CreateApplicationDto): Promise<PublicApplication> {
+  async create(
+    accountId: string,
+    dto: CreateApplicationDto,
+  ): Promise<PublicApplication> {
     const uriProblem = answerUrlProblem(dto.answerUrl, {
       allowInsecure: this.allowInsecureWs,
     });
@@ -102,6 +105,7 @@ export class ApplicationsService {
       const [app] = await this.db
         .insert(applications)
         .values({
+          accountId,
           name: dto.name,
           answerUrl: dto.answerUrl,
           answerMethod: dto.answerMethod ?? "POST",
@@ -115,35 +119,39 @@ export class ApplicationsService {
     }
   }
 
-  async list(limit = 200): Promise<PublicApplication[]> {
+  async list(accountId: string, limit = 200): Promise<PublicApplication[]> {
     const rows = await this.db
       .select()
       .from(applications)
+      .where(eq(applications.accountId, accountId))
       .orderBy(asc(applications.createdAt))
       .limit(clampLimit(limit));
     return rows.map(toPublicApplication);
   }
 
-  /** Internal full row for call resolution. */
-  async getEntity(id: string): Promise<Application> {
+  /** Internal full row for call resolution and tenant-scoped lookups. */
+  async getEntity(accountId: string, id: string): Promise<Application> {
     const [app] = await this.db
       .select()
       .from(applications)
-      .where(eq(applications.id, id))
+      .where(
+        and(eq(applications.id, id), eq(applications.accountId, accountId)),
+      )
       .limit(1);
     if (!app) throw new NotFoundException("application not found");
     return app;
   }
 
-  async get(id: string): Promise<PublicApplication> {
-    return toPublicApplication(await this.getEntity(id));
+  async get(accountId: string, id: string): Promise<PublicApplication> {
+    return toPublicApplication(await this.getEntity(accountId, id));
   }
 
   async update(
+    accountId: string,
     id: string,
     dto: UpdateApplicationDto,
   ): Promise<PublicApplication> {
-    const app = await this.getEntity(id);
+    const app = await this.getEntity(accountId, id);
     const patch: Partial<NewApplication> = {
       updatedAt: new Date(),
       ...callbackPatch(dto),
@@ -164,7 +172,9 @@ export class ApplicationsService {
       const [updated] = await this.db
         .update(applications)
         .set(patch)
-        .where(eq(applications.id, id))
+        .where(
+          and(eq(applications.id, id), eq(applications.accountId, accountId)),
+        )
         .returning();
       return toPublicApplication(updated);
     } catch (e) {
@@ -172,17 +182,23 @@ export class ApplicationsService {
     }
   }
 
-  async remove(id: string) {
-    await this.getEntity(id);
-    await this.db.delete(applications).where(eq(applications.id, id));
+  async remove(accountId: string, id: string) {
+    await this.getEntity(accountId, id);
+    await this.db
+      .delete(applications)
+      .where(
+        and(eq(applications.id, id), eq(applications.accountId, accountId)),
+      );
   }
 
-  async addRoute(id: string, dto: AddRouteDto) {
-    await this.getEntity(id);
+  async addRoute(accountId: string, id: string, dto: AddRouteDto) {
+    await this.getEntity(accountId, id);
     const [number] = await this.db
       .select({ msisdn: numbers.msisdn })
       .from(numbers)
-      .where(eq(numbers.msisdn, dto.msisdn))
+      .where(
+        and(eq(numbers.msisdn, dto.msisdn), eq(numbers.accountId, accountId)),
+      )
       .limit(1);
     if (!number) throw new NotFoundException("number not found");
 
@@ -191,6 +207,7 @@ export class ApplicationsService {
         .insert(routes)
         .values({
           applicationId: id,
+          accountId,
           msisdn: dto.msisdn,
           direction: dto.direction,
         })
@@ -201,16 +218,29 @@ export class ApplicationsService {
     }
   }
 
-  listRoutes(id: string) {
-    return this.db.select().from(routes).where(eq(routes.applicationId, id));
+  async listRoutes(accountId: string, id: string) {
+    await this.getEntity(accountId, id);
+    return this.db
+      .select()
+      .from(routes)
+      .where(
+        and(eq(routes.applicationId, id), eq(routes.accountId, accountId)),
+      );
   }
 
-  async removeRoute(id: string, msisdn: string, direction: string) {
+  async removeRoute(
+    accountId: string,
+    id: string,
+    msisdn: string,
+    direction: string,
+  ) {
+    await this.getEntity(accountId, id);
     await this.db
       .delete(routes)
       .where(
         and(
           eq(routes.applicationId, id),
+          eq(routes.accountId, accountId),
           eq(routes.msisdn, msisdn),
           eq(routes.direction, direction as RouteDirection),
         ),
@@ -218,7 +248,12 @@ export class ApplicationsService {
   }
 
   /** May `app` originate from `msisdn`? (bound as the number's application, or an outbound/both route) */
-  async canUseForOutbound(appId: string, num: NumberEntity): Promise<boolean> {
+  async canUseForOutbound(
+    accountId: string,
+    appId: string,
+    num: NumberEntity,
+  ): Promise<boolean> {
+    if (num.accountId !== accountId) return false;
     if (num.applicationId === appId) return true;
     const rows = await this.db
       .select({ msisdn: routes.msisdn })
@@ -226,6 +261,7 @@ export class ApplicationsService {
       .where(
         and(
           eq(routes.applicationId, appId),
+          eq(routes.accountId, accountId),
           eq(routes.msisdn, num.msisdn),
           inArray(routes.direction, ["outbound", "both"]),
         ),
