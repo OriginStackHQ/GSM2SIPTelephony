@@ -6,9 +6,13 @@ import {
   OnApplicationBootstrap,
 } from "@nestjs/common";
 import { OnEvent } from "@nestjs/event-emitter";
-import { and, eq } from "drizzle-orm";
+import { and, asc, count, eq } from "drizzle-orm";
 import { isE164 } from "../../common/utils/e164.js";
-import { clampLimit } from "../../common/utils/pagination.js";
+import {
+  clampLimit,
+  clampOffset,
+  pageEnvelope,
+} from "../../common/utils/pagination.js";
 import { sipHa1 } from "../../common/utils/sip-digest.js";
 import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
 import {
@@ -105,14 +109,30 @@ export class GatewaysService implements OnApplicationBootstrap {
     return this.view(g);
   }
 
-  async list(accountId: string, limit = 200) {
-    const rows = await this.db
-      .select()
-      .from(gateways)
-      .where(eq(gateways.accountId, accountId))
-      .orderBy(gateways.createdAt)
-      .limit(clampLimit(limit));
-    return Promise.all(rows.map((g) => this.view(g)));
+  async list(accountId: string, limit?: number, offset?: number) {
+    const take = clampLimit(limit);
+    const skip = clampOffset(offset);
+    const where = eq(gateways.accountId, accountId);
+    const [rows, totals] = await Promise.all([
+      this.db
+        .select()
+        .from(gateways)
+        .where(where)
+        // Stable order for offset pagination when created_at ties.
+        .orderBy(asc(gateways.createdAt), asc(gateways.id))
+        .limit(take)
+        .offset(skip),
+      this.db.select({ total: count() }).from(gateways).where(where),
+    ]);
+    const objects = await Promise.all(rows.map((g) => this.view(g)));
+    return pageEnvelope(
+      "/v1/gateways",
+      {},
+      take,
+      skip,
+      Number(totals[0]?.total ?? 0),
+      objects,
+    );
   }
 
   async getEntity(accountId: string, id: string) {

@@ -18,7 +18,11 @@ import {
   normalizeEndpoint,
 } from "../src/modules/calls/dial-string.js";
 import { isE164 } from "../src/common/utils/e164.js";
-import { decodeCursor, encodeCursor } from "../src/common/utils/pagination.js";
+import {
+  clampLimit,
+  clampOffset,
+  pageEnvelope,
+} from "../src/common/utils/pagination.js";
 import {
   createApplicationSchema,
   updateApplicationSchema,
@@ -271,21 +275,32 @@ describe("per-call extraHeaders", () => {
   });
 });
 
-describe("cursor pagination", () => {
-  it("round-trips a cursor", () => {
-    const at = new Date("2026-01-01T00:00:00.000Z");
-    const id = "00000000-0000-4000-8000-000000000000";
-    expect(decodeCursor(encodeCursor(at, id))).toEqual({
-      at: at.toISOString(),
-      id,
-    });
+describe("Plivo pagination", () => {
+  it("clamps limit and offset", () => {
+    expect(clampLimit(undefined)).toBe(20);
+    expect(clampLimit(5)).toBe(5);
+    expect(clampLimit(100)).toBe(20);
+    expect(clampLimit(0)).toBe(1);
+    expect(clampOffset(undefined)).toBe(0);
+    expect(clampOffset(-5)).toBe(0);
+    expect(clampOffset(40)).toBe(40);
   });
 
-  it("rejects an invalid cursor", () => {
-    expect(() => decodeCursor("not-a-cursor")).toThrow();
-    expect(() =>
-      decodeCursor(Buffer.from("{}").toString("base64url")),
-    ).toThrow();
+  it("builds a Plivo envelope with next/previous URLs", () => {
+    const page = pageEnvelope("/v1/calls", { status: "completed" }, 1, 0, 3, [
+      { uuid: "a" },
+    ]);
+    expect(page.api_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(page.meta).toMatchObject({ limit: 1, offset: 0, total_count: 3 });
+    expect(page.meta.next).toBe("/v1/calls?status=completed&limit=1&offset=1");
+    expect(page.meta.previous).toBeNull();
+    expect(page.objects).toEqual([{ uuid: "a" }]);
+  });
+
+  it("returns a previous link on later pages", () => {
+    const page = pageEnvelope("/v1/calls", {}, 1, 2, 3, []);
+    expect(page.meta.previous).toBe("/v1/calls?limit=1&offset=1");
+    expect(page.meta.next).toBeNull();
   });
 });
 
@@ -864,3 +879,4 @@ describe("CallCallbacksService", () => {
     });
   });
 });
+

@@ -34,8 +34,9 @@ export class NumbersController {
     @Query("gatewayId", new ParseUUIDPipe({ optional: true }))
     gatewayId?: string,
     @Query("limit", new ParseIntPipe({ optional: true })) limit?: number,
+    @Query("offset", new ParseIntPipe({ optional: true })) offset?: number,
   ) {
-    return this.svc.list(account.id, gatewayId, limit);
+    return this.svc.list(account.id, gatewayId, limit, offset);
   }
   @Get(":msisdn") get(
     @CurrentAccount() account: AccountContext,

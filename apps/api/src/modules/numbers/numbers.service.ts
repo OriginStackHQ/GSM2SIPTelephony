@@ -3,9 +3,13 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, count, eq } from "drizzle-orm";
 import { isE164 } from "../../common/utils/e164.js";
-import { clampLimit } from "../../common/utils/pagination.js";
+import {
+  clampLimit,
+  clampOffset,
+  pageEnvelope,
+} from "../../common/utils/pagination.js";
 import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
 import {
   InjectDrizzle,
@@ -62,18 +66,37 @@ export class NumbersService {
     }
   }
 
-  list(accountId: string, gatewayId?: string, limit = 200) {
-    return this.db
-      .select()
-      .from(numbers)
-      .where(
-        and(
-          eq(numbers.accountId, accountId),
-          gatewayId ? eq(numbers.gatewayId, gatewayId) : undefined,
-        ),
-      )
-      .orderBy(asc(numbers.createdAt))
-      .limit(clampLimit(limit));
+  async list(
+    accountId: string,
+    gatewayId?: string,
+    limit?: number,
+    offset?: number,
+  ) {
+    const take = clampLimit(limit);
+    const skip = clampOffset(offset);
+    const where = and(
+      eq(numbers.accountId, accountId),
+      gatewayId ? eq(numbers.gatewayId, gatewayId) : undefined,
+    );
+    const [rows, totals] = await Promise.all([
+      this.db
+        .select()
+        .from(numbers)
+        .where(where)
+        // Stable order for offset pagination when created_at ties.
+        .orderBy(asc(numbers.createdAt), asc(numbers.msisdn))
+        .limit(take)
+        .offset(skip),
+      this.db.select({ total: count() }).from(numbers).where(where),
+    ]);
+    return pageEnvelope(
+      "/v1/numbers",
+      { gatewayId },
+      take,
+      skip,
+      Number(totals[0]?.total ?? 0),
+      rows,
+    );
   }
 
   async get(accountId: string, msisdn: string) {

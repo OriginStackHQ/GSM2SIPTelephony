@@ -8,11 +8,11 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { randomUUID } from "crypto";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray } from "drizzle-orm";
 import {
   clampLimit,
-  decodeCursor,
-  encodeCursor,
+  clampOffset,
+  pageEnvelope,
 } from "../../common/utils/pagination.js";
 import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
 import {
@@ -159,37 +159,38 @@ export class CallsService {
 
   async list(
     accountId: string,
-    limit = 50,
     status?: CallStatus | "live",
-    cursor?: string,
+    limit?: number,
+    offset?: number,
   ) {
     const take = clampLimit(limit);
-    const page = cursor ? decodeCursor(cursor) : undefined;
-    const rows = await this.db
-      .select()
-      .from(calls)
-      .where(
-        and(
-          eq(calls.accountId, accountId),
-          status === "live"
-            ? inArray(calls.status, LIVE_STATUSES)
-            : status
-              ? eq(calls.status, status)
-              : undefined,
-          page
-            ? sql`(${calls.startedAt}, ${calls.uuid}) < (${new Date(page.at)}, ${page.id}::uuid)`
-            : undefined,
-        ),
-      )
-      .orderBy(desc(calls.startedAt), desc(calls.uuid))
-      .limit(take + 1);
-    const hasMore = rows.length > take;
-    const data = hasMore ? rows.slice(0, take) : rows;
-    const last = data[data.length - 1];
-    return {
-      data,
-      nextCursor: hasMore ? encodeCursor(last.startedAt, last.uuid) : null,
-    };
+    const skip = clampOffset(offset);
+    const where = and(
+      eq(calls.accountId, accountId),
+      status === "live"
+        ? inArray(calls.status, LIVE_STATUSES)
+        : status
+          ? eq(calls.status, status)
+          : undefined,
+    );
+    const [rows, totals] = await Promise.all([
+      this.db
+        .select()
+        .from(calls)
+        .where(where)
+        .orderBy(desc(calls.startedAt), desc(calls.uuid))
+        .limit(take)
+        .offset(skip),
+      this.db.select({ total: count() }).from(calls).where(where),
+    ]);
+    return pageEnvelope(
+      "/v1/calls",
+      { status },
+      take,
+      skip,
+      Number(totals[0]?.total ?? 0),
+      rows,
+    );
   }
 
   async hangup(accountId: string, uuid: string) {

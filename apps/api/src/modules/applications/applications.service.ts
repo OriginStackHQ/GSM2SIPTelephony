@@ -4,8 +4,12 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { and, asc, eq, inArray } from "drizzle-orm";
-import { clampLimit } from "../../common/utils/pagination.js";
+import { and, asc, count, eq, inArray } from "drizzle-orm";
+import {
+  clampLimit,
+  clampOffset,
+  pageEnvelope,
+} from "../../common/utils/pagination.js";
 import { rethrowUniqueViolation } from "../../common/utils/pg-errors.js";
 import {
   InjectDrizzle,
@@ -119,14 +123,29 @@ export class ApplicationsService {
     }
   }
 
-  async list(accountId: string, limit = 200): Promise<PublicApplication[]> {
-    const rows = await this.db
-      .select()
-      .from(applications)
-      .where(eq(applications.accountId, accountId))
-      .orderBy(asc(applications.createdAt))
-      .limit(clampLimit(limit));
-    return rows.map(toPublicApplication);
+  async list(accountId: string, limit?: number, offset?: number) {
+    const take = clampLimit(limit);
+    const skip = clampOffset(offset);
+    const where = eq(applications.accountId, accountId);
+    const [rows, totals] = await Promise.all([
+      this.db
+        .select()
+        .from(applications)
+        .where(where)
+        // Stable order for offset pagination when created_at ties.
+        .orderBy(asc(applications.createdAt), asc(applications.id))
+        .limit(take)
+        .offset(skip),
+      this.db.select({ total: count() }).from(applications).where(where),
+    ]);
+    return pageEnvelope(
+      "/v1/applications",
+      {},
+      take,
+      skip,
+      Number(totals[0]?.total ?? 0),
+      rows.map(toPublicApplication),
+    );
   }
 
   /** Internal full row for call resolution and tenant-scoped lookups. */
@@ -218,14 +237,38 @@ export class ApplicationsService {
     }
   }
 
-  async listRoutes(accountId: string, id: string) {
+  async listRoutes(
+    accountId: string,
+    id: string,
+    limit?: number,
+    offset?: number,
+  ) {
     await this.getEntity(accountId, id);
-    return this.db
-      .select()
-      .from(routes)
-      .where(
-        and(eq(routes.applicationId, id), eq(routes.accountId, accountId)),
-      );
+    const take = clampLimit(limit);
+    const skip = clampOffset(offset);
+    const where = and(
+      eq(routes.applicationId, id),
+      eq(routes.accountId, accountId),
+    );
+    const [rows, totals] = await Promise.all([
+      this.db
+        .select()
+        .from(routes)
+        .where(where)
+        // Stable order for offset pagination (composite primary key).
+        .orderBy(asc(routes.msisdn), asc(routes.direction))
+        .limit(take)
+        .offset(skip),
+      this.db.select({ total: count() }).from(routes).where(where),
+    ]);
+    return pageEnvelope(
+      `/v1/applications/${id}/routes`,
+      {},
+      take,
+      skip,
+      Number(totals[0]?.total ?? 0),
+      rows,
+    );
   }
 
   async removeRoute(

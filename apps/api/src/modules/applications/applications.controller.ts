@@ -36,8 +36,9 @@ export class ApplicationsController {
   @Get() list(
     @CurrentAccount() account: AccountContext,
     @Query("limit", new ParseIntPipe({ optional: true })) limit?: number,
+    @Query("offset", new ParseIntPipe({ optional: true })) offset?: number,
   ) {
-    return this.svc.list(account.id, limit);
+    return this.svc.list(account.id, limit, offset);
   }
   @Get(":id") get(
     @CurrentAccount() account: AccountContext,
@@ -67,8 +68,10 @@ export class ApplicationsController {
   @Get(":id/routes") routes(
     @CurrentAccount() account: AccountContext,
     @Param("id", ParseUUIDPipe) id: string,
+    @Query("limit", new ParseIntPipe({ optional: true })) limit?: number,
+    @Query("offset", new ParseIntPipe({ optional: true })) offset?: number,
   ) {
-    return this.svc.listRoutes(account.id, id);
+    return this.svc.listRoutes(account.id, id, limit, offset);
   }
 
   @Post(":id/routes")

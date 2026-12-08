@@ -32,8 +32,9 @@ export class GatewaysController {
   @Get() list(
     @CurrentAccount() account: AccountContext,
     @Query("limit", new ParseIntPipe({ optional: true })) limit?: number,
+    @Query("offset", new ParseIntPipe({ optional: true })) offset?: number,
   ) {
-    return this.svc.list(account.id, limit);
+    return this.svc.list(account.id, limit, offset);
   }
   @Get(":id") get(
     @CurrentAccount() account: AccountContext,

@@ -10,10 +10,8 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
-  Res,
 } from "@nestjs/common";
 import { ApiSecurity, ApiTags } from "@nestjs/swagger";
-import type { Response } from "express";
 import { CALL_STATUSES, type CallStatus } from "@gsm2sip-telephony/database";
 import { CurrentAccount } from "../../common/decorators/current-account.decorator.js";
 import type { AccountContext } from "../accounts/account-context.js";
@@ -36,13 +34,13 @@ export class CallsController {
   }
 
   @Get()
-  async list(
+  list(
     @CurrentAccount() account: AccountContext,
+    @Query("status") status: string | undefined,
     @Query("limit", new ParseIntPipe({ optional: true }))
     limit: number | undefined,
-    @Query("status") status: string | undefined,
-    @Query("cursor") cursor: string | undefined,
-    @Res({ passthrough: true }) res: Response,
+    @Query("offset", new ParseIntPipe({ optional: true }))
+    offset: number | undefined,
   ) {
     if (
       status !== undefined &&
@@ -54,14 +52,12 @@ export class CallsController {
       );
     }
 
-    const page = await this.svc.list(
+    return this.svc.list(
       account.id,
-      limit,
       status as CallStatus | "live" | undefined,
-      cursor,
+      limit,
+      offset,
     );
-    if (page.nextCursor) res.setHeader("X-Next-Cursor", page.nextCursor);
-    return page.data;
   }
 
   @Get(":uuid")

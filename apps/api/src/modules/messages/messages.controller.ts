@@ -9,10 +9,8 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
-  Res,
 } from "@nestjs/common";
 import { ApiSecurity, ApiTags } from "@nestjs/swagger";
-import type { Response } from "express";
 import {
   MESSAGE_DIRECTIONS,
   type MessageDirection,
@@ -36,7 +34,7 @@ export class MessagesController {
   }
 
   @Get()
-  async list(
+  list(
     @CurrentAccount() account: AccountContext,
     @Query(
       "direction",
@@ -45,12 +43,10 @@ export class MessagesController {
     direction: MessageDirection | undefined,
     @Query("limit", new ParseIntPipe({ optional: true }))
     limit: number | undefined,
-    @Query("cursor") cursor: string | undefined,
-    @Res({ passthrough: true }) res: Response,
+    @Query("offset", new ParseIntPipe({ optional: true }))
+    offset: number | undefined,
   ) {
-    const page = await this.svc.list(account.id, direction, limit, cursor);
-    if (page.nextCursor) res.setHeader("X-Next-Cursor", page.nextCursor);
-    return page.data;
+    return this.svc.list(account.id, direction, limit, offset);
   }
 
   @Get(":uuid") get(

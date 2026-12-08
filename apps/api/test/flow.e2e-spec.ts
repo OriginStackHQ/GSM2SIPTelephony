@@ -410,7 +410,7 @@ d("control plane flow", () => {
     ).toBe(400);
 
     const gws = await api("GET", "/v1/gateways");
-    gatewayId = gws.body[0].id;
+    gatewayId = gws.body.objects[0].id;
     expect(
       (
         await api("POST", "/v1/numbers", {
@@ -443,7 +443,9 @@ d("control plane flow", () => {
       (await api("GET", "/v1/accounts/me", undefined, authB)).body.id,
     ).toBe(accountBId);
     for (const path of ["/v1/gateways", "/v1/applications", "/v1/numbers"])
-      expect((await api("GET", path, undefined, authB)).body).toEqual([]);
+      expect((await api("GET", path, undefined, authB)).body.objects).toEqual(
+        [],
+      );
 
     // Direct reads/writes on A's resources look identical to missing ones.
     const numberPath = `/v1/numbers/${encodeURIComponent(NUMBER)}`;
@@ -531,7 +533,7 @@ d("control plane flow", () => {
     expect((await api("GET", `/v1/calls/${inboundUuid}`)).status).toBe(404);
     // `?status=live` on the list returns only active calls.
     expect(
-      (await api("GET", "/v1/calls?status=live")).body.map(
+      (await api("GET", "/v1/calls?status=live")).body.objects.map(
         (c: { uuid: string }) => c.uuid,
       ),
     ).toContain(inboundUuid);
@@ -597,7 +599,7 @@ d("control plane flow", () => {
       "hangup",
     );
     expect(del.query.reason_code).toBe("21");
-    const calls = (await api("GET", "/v1/calls?status=failed")).body;
+    const calls = (await api("GET", "/v1/calls?status=failed")).body.objects;
     expect(calls.some((c: any) => c.hangupSource === "unrouted")).toBe(true);
   });
 
@@ -637,7 +639,8 @@ d("control plane flow", () => {
     );
     expect(del.query.reason_code).toBe("21");
     expect(ari.find("POST", /^\/channels$/)).toHaveLength(0);
-    const rows = (await api("GET", "/v1/calls?status=failed&limit=5")).body;
+    const rows = (await api("GET", "/v1/calls?status=failed&limit=5")).body
+      .objects;
     expect(
       rows.some(
         (c: any) =>
@@ -714,7 +717,8 @@ d("control plane flow", () => {
     // finalize hangs up before it closes the row; wait for the terminal status
     // so the next test can reuse the number.
     await waitFor(async () => {
-      const rows = (await api("GET", "/v1/calls?status=failed&limit=10")).body;
+      const rows = (await api("GET", "/v1/calls?status=failed&limit=10")).body
+        .objects;
       return rows.some(
         (c: any) => c.toNumber === NUMBER && c.hangupSource === "app",
       );
@@ -1166,36 +1170,34 @@ d("control plane flow", () => {
     expect(g.lastAnnouncedAt).toBeTruthy();
   });
 
-  it("paginates calls and messages with an opaque cursor", async () => {
-    const firstCall = await api("GET", "/v1/calls?limit=1");
+  it("paginates calls and messages with Plivo limit/offset", async () => {
+    const firstCall = await api("GET", "/v1/calls?limit=1&offset=0");
     expect(firstCall.status).toBe(200);
-    expect(firstCall.body).toHaveLength(1);
-    const callCursor = firstCall.headers.get("x-next-cursor");
-    expect(callCursor).toBeTruthy();
-    const secondCall = await api(
-      "GET",
-      `/v1/calls?limit=1&cursor=${encodeURIComponent(callCursor!)}`,
-    );
+    expect(firstCall.body.objects).toHaveLength(1);
+    expect(firstCall.body.meta).toMatchObject({ limit: 1, offset: 0 });
+    expect(firstCall.body.meta.total_count).toBeGreaterThanOrEqual(2);
+    expect(firstCall.body.meta.next).toContain("offset=1");
+    const secondCall = await api("GET", "/v1/calls?limit=1&offset=1");
     expect(secondCall.status).toBe(200);
-    expect(secondCall.body).toHaveLength(1);
-    expect(secondCall.body[0].uuid).not.toBe(firstCall.body[0].uuid);
+    expect(secondCall.body.objects).toHaveLength(1);
+    expect(secondCall.body.objects[0].uuid).not.toBe(
+      firstCall.body.objects[0].uuid,
+    );
 
-    const firstMessage = await api("GET", "/v1/messages?limit=1");
+    const firstMessage = await api("GET", "/v1/messages?limit=1&offset=0");
     expect(firstMessage.status).toBe(200);
-    expect(firstMessage.body).toHaveLength(1);
-    const messageCursor = firstMessage.headers.get("x-next-cursor");
-    expect(messageCursor).toBeTruthy();
-    const secondMessage = await api(
-      "GET",
-      `/v1/messages?limit=1&cursor=${encodeURIComponent(messageCursor!)}`,
-    );
+    expect(firstMessage.body.objects).toHaveLength(1);
+    expect(firstMessage.body.meta).toMatchObject({ limit: 1, offset: 0 });
+    expect(firstMessage.body.meta.total_count).toBeGreaterThanOrEqual(2);
+    const secondMessage = await api("GET", "/v1/messages?limit=1&offset=1");
     expect(secondMessage.status).toBe(200);
-    expect(secondMessage.body).toHaveLength(1);
-    expect(secondMessage.body[0].uuid).not.toBe(firstMessage.body[0].uuid);
-
-    expect((await api("GET", "/v1/calls?cursor=not-a-cursor")).status).toBe(
-      400,
+    expect(secondMessage.body.objects).toHaveLength(1);
+    expect(secondMessage.body.objects[0].uuid).not.toBe(
+      firstMessage.body.objects[0].uuid,
     );
+
+    const capped = await api("GET", "/v1/calls?limit=999");
+    expect(capped.body.meta.limit).toBe(20);
   });
 
   it("rotating an account token invalidates the old credential immediately", async () => {

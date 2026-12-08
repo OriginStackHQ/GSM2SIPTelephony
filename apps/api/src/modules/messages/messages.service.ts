@@ -7,11 +7,11 @@ import {
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { randomUUID } from "crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, count, desc, eq } from "drizzle-orm";
 import {
   clampLimit,
-  decodeCursor,
-  encodeCursor,
+  clampOffset,
+  pageEnvelope,
 } from "../../common/utils/pagination.js";
 import {
   InjectDrizzle,
@@ -144,32 +144,33 @@ export class MessagesService {
   async list(
     accountId: string,
     direction?: MessageDirection,
-    limit = 50,
-    cursor?: string,
+    limit?: number,
+    offset?: number,
   ) {
     const take = clampLimit(limit);
-    const page = cursor ? decodeCursor(cursor) : undefined;
-    const rows = await this.db
-      .select()
-      .from(messages)
-      .where(
-        and(
-          eq(messages.accountId, accountId),
-          direction ? eq(messages.direction, direction) : undefined,
-          page
-            ? sql`(${messages.createdAt}, ${messages.uuid}) < (${new Date(page.at)}, ${page.id}::uuid)`
-            : undefined,
-        ),
-      )
-      .orderBy(desc(messages.createdAt), desc(messages.uuid))
-      .limit(take + 1);
-    const hasMore = rows.length > take;
-    const data = hasMore ? rows.slice(0, take) : rows;
-    const last = data[data.length - 1];
-    return {
-      data,
-      nextCursor: hasMore ? encodeCursor(last.createdAt, last.uuid) : null,
-    };
+    const skip = clampOffset(offset);
+    const where = and(
+      eq(messages.accountId, accountId),
+      direction ? eq(messages.direction, direction) : undefined,
+    );
+    const [rows, totals] = await Promise.all([
+      this.db
+        .select()
+        .from(messages)
+        .where(where)
+        .orderBy(desc(messages.createdAt), desc(messages.uuid))
+        .limit(take)
+        .offset(skip),
+      this.db.select({ total: count() }).from(messages).where(where),
+    ]);
+    return pageEnvelope(
+      "/v1/messages",
+      { direction },
+      take,
+      skip,
+      Number(totals[0]?.total ?? 0),
+      rows,
+    );
   }
 
   /** Load the message's application (for `messageUrl` callbacks) in the caller's transaction. */

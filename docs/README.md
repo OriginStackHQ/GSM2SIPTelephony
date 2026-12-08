@@ -40,9 +40,11 @@ Related: `PLAN.md` §6.5, §7, `apps/api/src/modules/calls/dial-string.ts`
   default (`LOG_JSON`), with `requestId` and `callId`/`messageId` on detail
   routes (`apps/api/src/common/logging/request-id.middleware.ts`,
   `app-logger.ts`).
-- **Pagination**: `GET /v1/calls` and `/v1/messages` accept `cursor=` and return
-  `X-Next-Cursor` (`apps/api/src/common/utils/pagination.ts`,
-  `calls.controller.ts`, `messages.controller.ts`).
+- **Pagination**: list endpoints (`/v1/calls`, `/v1/messages`, `/v1/numbers`,
+  `/v1/gateways`, `/v1/applications`, `/v1/applications/{id}/routes`) take
+  Plivo-style `limit`/`offset` (default 20, max 20) and return
+  `{ api_id, meta: { limit, offset, total_count, next, previous }, objects }`
+  (`apps/api/src/common/utils/pagination.ts`).
 - **Live vs CDR**: `GET /v1/calls/{uuid}?status=live` returns only active calls
   (`queued`, `ringing`, `in-progress`) and 404s once terminal; the plain
   `GET /v1/calls/{uuid}` returns the finalized CDR and 404s while live.
@@ -1150,7 +1152,7 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 - Grants: create, redeem, wrong `callId`, expiry, call-not-live, encryption.
 - Messages: `X-SMS-Received` → `createdAt`; parts/encoding measured at send;
   report fields (`smsc`, `smscStatus`, `encoding`, `reportedAt`).
-- Pagination: `cursor` round-trip and `X-Next-Cursor`.
+- Pagination: `limit`/`offset` clamping and the Plivo `meta` envelope.
 - Logging: `X-Request-Id` echo/generate; JSON `requestId`.
 - Shutdown: live calls finalized on `SIGTERM`; new calls return 503.
 - Plivo adapter: `start` payload; `media` base64 round-trip; `playAudio`;
