@@ -49,6 +49,21 @@ import {
 import { measureSms } from "../src/modules/messages/sms-measure.js";
 import { sendMessageSchema } from "../src/modules/messages/dto/messages.dto.js";
 import { updateNumberSchema } from "../src/modules/numbers/dto/numbers.dto.js";
+import {
+  parseWav,
+  recordingStorageKey,
+  wavDurationMs,
+} from "../src/modules/recordings/recording-file.js";
+import {
+  plivoTimestamp,
+  roundedDurationSeconds,
+  toRecordingObject,
+} from "../src/modules/recordings/recording-object.js";
+import {
+  listRecordingsSchema,
+  startRecordingSchema,
+} from "../src/modules/recordings/dto/recordings.dto.js";
+import { makeWav } from "./support/wav.js";
 import { RootController } from "../src/root.controller.js";
 import { signV3, v3Payload } from "@gsm2sip-telephony/callback-signature";
 import { ConfigService } from "@nestjs/config";
@@ -676,6 +691,8 @@ describe("shutdown drain", () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
+      {} as never,
     );
     await expect(calls.create("account", {} as never)).rejects.toBeInstanceOf(
       ServiceUnavailableException,
@@ -880,3 +897,115 @@ describe("CallCallbacksService", () => {
   });
 });
 
+describe("recording files", () => {
+  it("reads the duration from a WAV header", () => {
+    expect(wavDurationMs(makeWav(2))).toBe(2000);
+    expect(
+      parseWav(makeWav(1, { sampleRate: 16000, channels: 2 })),
+    ).toMatchObject({
+      durationMs: 1000,
+      sampleRate: 16000,
+      channels: 2,
+      bitsPerSample: 16,
+    });
+  });
+
+  it("returns null for non-WAV data", () => {
+    expect(parseWav(Buffer.from("definitely not a wav"))).toBeNull();
+  });
+
+  it("builds account-scoped storage keys", () => {
+    expect(recordingStorageKey("recordings/", "acct", "rec", "wav")).toBe(
+      "recordings/acct/rec.wav",
+    );
+  });
+});
+
+describe("recording object", () => {
+  it("renders the Plivo-shaped fields", () => {
+    const row = {
+      id: "r-1",
+      callUuid: "c-1",
+      fileFormat: "wav",
+      durationMs: 64_000,
+      startMs: 1_000,
+      endMs: 65_000,
+      fromNumber: "+15551111111",
+      toNumber: "+15552222222",
+      createdAt: new Date("2026-12-08T10:00:00.000Z"),
+    } as never;
+    expect(
+      toRecordingObject(row, {
+        recordingUrl: "/v1/recordings/r-1/stream",
+      }),
+    ).toEqual({
+      recording_id: "r-1",
+      call_uuid: "c-1",
+      conference_name: null,
+      recording_url: "/v1/recordings/r-1/stream",
+      recording_format: "wav",
+      recording_type: "normal",
+      recording_duration_ms: "64000.00000",
+      recording_start_ms: "1000.00000",
+      recording_end_ms: "65000.00000",
+      from_number: "+15551111111",
+      to_number: "+15552222222",
+      resource_uri: "/v1/recordings/r-1",
+      add_time: "2026-12-08 10:00:00.000000+00:00",
+      rounded_recording_duration: 60,
+    });
+  });
+
+  it("rounds durations to 60-second intervals", () => {
+    expect(roundedDurationSeconds(null)).toBe(0);
+    expect(roundedDurationSeconds(30_000)).toBe(60);
+    expect(roundedDurationSeconds(91_000)).toBe(120);
+  });
+
+  it("formats timestamps like Plivo", () => {
+    expect(plivoTimestamp(new Date("2026-01-02T03:04:05.678Z"))).toBe(
+      "2026-01-02 03:04:05.678000+00:00",
+    );
+  });
+});
+
+describe("recording DTOs", () => {
+  it("accepts and validates the start options", () => {
+    expect(startRecordingSchema.safeParse({}).success).toBe(true);
+    expect(
+      startRecordingSchema.safeParse({
+        fileFormat: "wav",
+        timeLimit: 120,
+        callbackUrl: "https://app.example.com/cb",
+        callbackMethod: "GET",
+        recordChannelType: "mono",
+      }).success,
+    ).toBe(true);
+    for (const bad of [
+      { fileFormat: "ogg" },
+      { fileFormat: "mp3" },
+      { timeLimit: 0 },
+      { callbackUrl: "not a url" },
+      { callbackMethod: "PUT" },
+      { recordChannelType: "quad" },
+    ])
+      expect(startRecordingSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it("validates list filters", () => {
+    expect(
+      listRecordingsSchema.parse({
+        call_uuid: "00000000-0000-4000-8000-000000000000",
+        from_number: "+15551234567",
+        // limit/offset are parsed by ParseIntPipe, not this schema.
+        limit: "5",
+      }),
+    ).toEqual({
+      call_uuid: "00000000-0000-4000-8000-000000000000",
+      from_number: "+15551234567",
+    });
+    expect(
+      listRecordingsSchema.safeParse({ call_uuid: "not-a-uuid" }).success,
+    ).toBe(false);
+  });
+});

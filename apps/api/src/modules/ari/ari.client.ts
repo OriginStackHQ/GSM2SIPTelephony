@@ -9,11 +9,22 @@ import {
   AriChannel,
   AriError,
   OriginateParams,
+  RecordParams,
   SendMessageParams,
 } from "./ari.types.js";
 import { AppConfig } from "../../config/configuration.js";
 
 type Query = Record<string, string | number | boolean | undefined>;
+
+const recordQuery = (p: RecordParams): Query => ({
+  name: p.name,
+  format: p.format,
+  maxDurationSeconds: p.maxDurationSeconds,
+  maxSilenceSeconds: p.maxSilenceSeconds,
+  ifExists: p.ifExists,
+  beep: p.beep,
+  terminateOn: p.terminateOn,
+});
 
 /** Thin REST wrapper over Asterisk ARI. No state. */
 @Injectable()
@@ -157,6 +168,33 @@ export class AriClient {
   destroyBridge(bridgeId: string) {
     return this.quiet(
       this.request("DELETE", `/bridges/${encodeURIComponent(bridgeId)}`),
+    );
+  }
+
+  // ---- recording ------------------------------------------------------
+
+  /** Record a whole bridged call (both legs mixed) to `<name>.<format>`. */
+  startBridgeRecording(bridgeId: string, p: RecordParams) {
+    return this.request(
+      "POST",
+      `/bridges/${encodeURIComponent(bridgeId)}/record`,
+      { query: recordQuery(p) },
+    );
+  }
+
+  /** Record a single channel leg. */
+  startChannelRecording(channelId: string, p: RecordParams) {
+    return this.request(
+      "POST",
+      `/channels/${encodeURIComponent(channelId)}/record`,
+      { query: recordQuery(p) },
+    );
+  }
+
+  /** Stop a live recording by name (Asterisk then finalizes the file). */
+  stopLiveRecording(name: string) {
+    return this.quiet(
+      this.request("POST", `/recordings/live/${encodeURIComponent(name)}/stop`),
     );
   }
 

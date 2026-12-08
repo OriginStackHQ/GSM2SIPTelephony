@@ -30,6 +30,8 @@ import { CallOriginationService } from "./call-origination.service.js";
 import { CallSession, CallSessions } from "./call-sessions.js";
 import { buildGsmDial } from "./dial-string.js";
 import { CreateCallDto, TransferCallDto } from "./dto/calls.dto.js";
+import { StartRecordingDto } from "../recordings/dto/recordings.dto.js";
+import { RecordingsService } from "../recordings/recordings.service.js";
 
 const RING_TIMEOUT_S = 45;
 const RING_WATCHDOG_MS = (RING_TIMEOUT_S + 5) * 1000;
@@ -48,6 +50,7 @@ export class CallsService {
     private readonly origination: CallOriginationService,
     private readonly mediaFactory: CallMediaFactory,
     private readonly accounts: AccountsService,
+    private readonly recordings: RecordingsService,
   ) {}
 
   /**
@@ -200,6 +203,42 @@ export class CallsService {
       throw new ConflictException(`call is not live (status ${call.status})`);
 
     await this.life.finalize(session, { cause: 16, source: "api" });
+  }
+
+  /** Plivo-shaped "Record a Call": record the bridged call (both legs mixed). */
+  async startRecording(
+    accountId: string,
+    uuid: string,
+    dto: StartRecordingDto,
+  ) {
+    const call = await this.find(accountId, uuid);
+    const session = this.sessions.get(uuid);
+    if (!session || this.life.isTerminal(call.status))
+      throw new ConflictException(`call is not live (status ${call.status})`);
+    if (!session.bridgeId || !session.answered)
+      throw new ConflictException("call is not bridged yet");
+
+    const row = await this.recordings.start({
+      accountId,
+      callUuid: uuid,
+      bridgeId: session.bridgeId,
+      applicationId: call.applicationId,
+      fromNumber: call.fromNumber,
+      toNumber: call.toNumber,
+      dto,
+    });
+    return {
+      api_id: randomUUID(),
+      message: "call recording started",
+      recording_id: row.id,
+      url: this.recordings.recordingUrl(row.id),
+    };
+  }
+
+  /** Stop every live recording of the call; the file is finalized afterwards. */
+  async stopRecording(accountId: string, uuid: string) {
+    await this.find(accountId, uuid);
+    await this.recordings.stopAllForCall(uuid);
   }
 
   async transfer(accountId: string, uuid: string, dto: TransferCallDto) {

@@ -57,6 +57,27 @@ export const envSchema = z
     MEDIA_EDGE_TOKEN: z.string().min(16).optional(),
     /** Optional edge health URL; when set, `/health` checks the media edge too. */
     MEDIA_EDGE_HEALTH_URL: z.url().optional(),
+
+    // ---- Recording storage (S3 / S3-compatible; no local fallback) ----
+    /** Required: the API refuses to boot without recording storage. */
+    S3_BUCKET: z.string().min(1),
+    S3_REGION: z.string().default("us-east-1"),
+    /** Internal S3/MinIO endpoint the API connects to. */
+    S3_ENDPOINT_URL: z.string().min(1),
+    /** Host used in presigned download URLs (MinIO behind NAT). */
+    S3_PUBLIC_URL: z.string().min(1),
+    S3_ACCESS_KEY: z.string().min(1),
+    S3_SECRET_KEY: z.string().min(1),
+    S3_FORCE_PATH_STYLE: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((v) => v === "true"),
+    S3_RECORDINGS_PREFIX: z.string().default("recordings"),
+    RECORDING_URL_TTL_SECONDS: z.coerce.number().int().positive().default(3600),
+    /** Shared volume where Asterisk writes finished recording files. */
+    ASTERISK_RECORDING_DIR: z.string().default("/var/spool/asterisk/recording"),
+    /** Optional public base URL, used to build absolute recording URLs. */
+    API_PUBLIC_URL: z.string().default(""),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") return;

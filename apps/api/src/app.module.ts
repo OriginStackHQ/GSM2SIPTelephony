@@ -19,7 +19,9 @@ import { HealthModule } from "./modules/health/health.module.js";
 import { MessagesModule } from "./modules/messages/messages.module.js";
 import { MediaGrantsModule } from "./modules/media-grants/media-grants.module.js";
 import { NumbersModule } from "./modules/numbers/numbers.module.js";
+import { RecordingsModule } from "./modules/recordings/recordings.module.js";
 import { RetentionModule } from "./modules/retention/retention.module.js";
+import { StorageModule } from "./modules/storage/storage.module.js";
 import { RootController } from "./root.controller.js";
 
 @Module({
@@ -46,6 +48,8 @@ import { RootController } from "./root.controller.js";
     CallsModule,
     MessagesModule,
     MediaGrantsModule,
+    RecordingsModule,
+    StorageModule,
     RetentionModule,
     HealthModule,
   ],

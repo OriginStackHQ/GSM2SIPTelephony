@@ -41,6 +41,44 @@ export interface TextMessageReceivedEvent extends AriEventBase {
   };
 }
 
+/** A recording as Asterisk reports it in Recording* events. */
+export interface AriRecording {
+  name: string;
+  format: string;
+  state?: string;
+  target_uri?: string;
+  /** Seconds recorded; present on finished recordings in Asterisk 22. */
+  duration?: number;
+}
+
+export interface RecordingStartedEvent extends AriEventBase {
+  type: "RecordingStarted";
+  recording: AriRecording;
+}
+
+export interface RecordingFinishedEvent extends AriEventBase {
+  type: "RecordingFinished";
+  recording: AriRecording;
+}
+
+export interface RecordingFailedEvent extends AriEventBase {
+  type: "RecordingFailed";
+  recording: AriRecording;
+}
+
+/** ARI `POST /channels/{id}/record` / `POST /bridges/{id}/record` options. */
+export interface RecordParams {
+  /** Recording name; the file is `<name>.<format>` in the recording dir. */
+  name: string;
+  /** Asterisk-native file format. We always record `wav`. */
+  format: "wav";
+  maxDurationSeconds?: number;
+  maxSilenceSeconds?: number;
+  ifExists?: "fail" | "overwrite" | "append";
+  beep?: boolean;
+  terminateOn?: "none" | "#" | "*";
+}
+
 export interface OriginateParams {
   endpoint: string;
   app: string;

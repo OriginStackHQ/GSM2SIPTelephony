@@ -4,6 +4,7 @@ import { CallbacksModule } from "../callbacks/callbacks.module.js";
 import { MediaEdgeGuard } from "../../common/guards/media-edge.guard.js";
 import { ApplicationsModule } from "../applications/applications.module.js";
 import { MediaGrantsModule } from "../media-grants/media-grants.module.js";
+import { RecordingsModule } from "../recordings/recordings.module.js";
 import { CallCallbacksService } from "./call-callbacks.service.js";
 import { CallEventsService } from "./call-events.service.js";
 import { CallLifecycleService } from "./call-lifecycle.service.js";
@@ -22,6 +23,7 @@ import { AnswerUrlService } from "./answer-url.service.js";
     ApplicationsModule,
     MediaGrantsModule,
     CallbacksModule,
+    RecordingsModule,
   ],
   controllers: [CallsController, InternalCallsController],
   providers: [

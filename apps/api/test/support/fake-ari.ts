@@ -1,6 +1,9 @@
 import { createServer, IncomingMessage, Server, ServerResponse } from "http";
 import { AddressInfo } from "net";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
+import { makeWav } from "./wav.js";
 
 export interface Recorded {
   method: string;
@@ -45,6 +48,13 @@ export class FakeAri {
   private channelSeq = 0;
   private bridgeSeq = 0;
   port = 0;
+  /** When set, a record request writes `<name>.wav` here, like real Asterisk. */
+  recordingDir?: string;
+  readonly recordRequests: {
+    target: string;
+    name: string;
+    format: string;
+  }[] = [];
 
   async start() {
     this.server = createServer((req, res) => void this.handle(req, res));
@@ -169,6 +179,31 @@ export class FakeAri {
       this.channels.delete(del[1]);
       return json(204);
     }
+
+    // ---- recording -------------------------------------------------------
+    const record =
+      m === "POST"
+        ? /^\/(bridges|channels)\/([^/]+)\/record$/.exec(path)
+        : null;
+    if (record) {
+      const name = q.name;
+      const format = q.format;
+      if (!name || !format)
+        return json(400, { message: "name and format are required" });
+      const target = `${record[1] === "bridges" ? "bridge" : "channel"}:${record[2]}`;
+      this.recordRequests.push({ target, name, format });
+      if (this.recordingDir)
+        writeFileSync(join(this.recordingDir, `${name}.wav`), makeWav(1));
+      return json(200, {
+        name,
+        format,
+        state: "recording",
+        target_uri: target,
+      });
+    }
+    const stopLive =
+      m === "POST" ? /^\/recordings\/live\/([^/]+)\/stop$/.exec(path) : null;
+    if (stopLive) return json(204);
 
     // ---- bridges ---------------------------------------------------------
     if (m === "POST" && path === "/bridges") {

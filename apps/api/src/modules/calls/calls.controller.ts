@@ -16,6 +16,7 @@ import { CALL_STATUSES, type CallStatus } from "@gsm2sip-telephony/database";
 import { CurrentAccount } from "../../common/decorators/current-account.decorator.js";
 import type { AccountContext } from "../accounts/account-context.js";
 import { CreateCallDto, TransferCallDto } from "./dto/calls.dto.js";
+import { StartRecordingDto } from "../recordings/dto/recordings.dto.js";
 import { CallsService } from "./calls.service.js";
 
 @ApiTags("calls")
@@ -81,6 +82,27 @@ export class CallsController {
     @Body() dto: TransferCallDto,
   ) {
     return this.svc.transfer(account.id, uuid, dto);
+  }
+
+  /** Plivo-shaped start-recording. */
+  @Post(":uuid/record")
+  @HttpCode(200)
+  record(
+    @CurrentAccount() account: AccountContext,
+    @Param("uuid", ParseUUIDPipe) uuid: string,
+    @Body() dto: StartRecordingDto,
+  ) {
+    return this.svc.startRecording(account.id, uuid, dto);
+  }
+
+  /** Stop every live recording of the call. */
+  @Delete(":uuid/record")
+  @HttpCode(204)
+  stopRecord(
+    @CurrentAccount() account: AccountContext,
+    @Param("uuid", ParseUUIDPipe) uuid: string,
+  ) {
+    return this.svc.stopRecording(account.id, uuid);
   }
 
   @Delete(":uuid")

@@ -41,8 +41,9 @@ Related: `PLAN.md` §6.5, §7, `apps/api/src/modules/calls/dial-string.ts`
   routes (`apps/api/src/common/logging/request-id.middleware.ts`,
   `app-logger.ts`).
 - **Pagination**: list endpoints (`/v1/calls`, `/v1/messages`, `/v1/numbers`,
-  `/v1/gateways`, `/v1/applications`, `/v1/applications/{id}/routes`) take
-  Plivo-style `limit`/`offset` (default 20, max 20) and return
+  `/v1/gateways`, `/v1/applications`, `/v1/applications/{id}/routes`,
+  `/v1/recordings`) take Plivo-style
+  `limit`/`offset` (default 20, max 20) and return
   `{ api_id, meta: { limit, offset, total_count, next, previous }, objects }`
   (`apps/api/src/common/utils/pagination.ts`).
 - **Live vs CDR**: `GET /v1/calls/{uuid}?status=live` returns only active calls
@@ -730,6 +731,38 @@ Notes:
   `OutputTransportMessageFrame({"event": ...})`; the serializer passes the JSON
   through.
 - `PlivoFrameSerializer` is μ-law only at 8 kHz.
+
+### 5.7 Recordings
+
+Whole-call recording (the mixed bridge audio) stored in S3:
+
+```
+POST   /v1/calls/{uuid}/record    # start: fileFormat, timeLimit, callbackUrl, callbackMethod, recordChannelType
+DELETE /v1/calls/{uuid}/record    # stop every live recording of the call
+GET    /v1/recordings             # Plivo envelope; filters call_uuid, from_number, to_number, limit, offset
+GET    /v1/recordings/{id}
+GET    /v1/recordings/{id}/stream # 302 to a short-lived S3 URL
+DELETE /v1/recordings/{id}
+```
+
+- Asterisk records WAV on the bridge (`POST /bridges/{id}/record`); when it emits
+  `RecordingFinished`, the API reads the file from `ASTERISK_RECORDING_DIR`
+  (shared volume), uploads it to S3 as-is and closes the row.
+- The Recording object is Plivo-shaped (`recording_id`, `call_uuid`,
+  `recording_url`, `recording_format`, `recording_type`, `recording_duration_ms`,
+  `recording_start_ms`/`recording_end_ms`, `add_time`, ...). `recording_url` is
+  null until the file is stored.
+- `recordChannelType=stereo` is rejected for now: a mixing bridge yields one
+  mixed stream.
+- The completion callback (`callbackUrl`) carries `CallUUID`, `RecordingID`,
+  `RecordUrl`, `RecordingDuration`, `RecordingDurationMs` and
+  `RecordingStartMs`/`RecordingEndMs`, signed with the account's callback secret.
+- Recordings are kept until deleted (`DELETE /v1/recordings/{id}`); there is no
+  retention job.
+- Storage is S3 only (`S3_*` env): `S3_BUCKET` is required, so the API refuses
+  to boot without it. Compose runs MinIO as the `s3` service for development.
+- The `<Record>` XML verb is not implemented yet; recording is started through
+  the REST API.
 
 ## 6. Per-call `extraHeaders`
 

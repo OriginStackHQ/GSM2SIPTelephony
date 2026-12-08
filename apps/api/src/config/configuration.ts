@@ -18,6 +18,21 @@ export interface AppConfig {
     answerUrlTimeoutMs: number;
   };
   mediaEdge: { token: string; healthUrl: string };
+  storage: {
+    bucket: string;
+    region: string;
+    endpoint: string;
+    publicEndpoint: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    forcePathStyle: boolean;
+    recordingsPrefix: string;
+    urlTtlSeconds: number;
+  };
+  recording: {
+    dir: string;
+    publicUrl: string;
+  };
 }
 
 export default (): AppConfig => {
@@ -60,6 +75,21 @@ export default (): AppConfig => {
     mediaEdge: {
       token: env.MEDIA_EDGE_TOKEN ?? "",
       healthUrl: env.MEDIA_EDGE_HEALTH_URL ?? "",
+    },
+    storage: {
+      bucket: env.S3_BUCKET,
+      region: env.S3_REGION,
+      endpoint: env.S3_ENDPOINT_URL,
+      publicEndpoint: env.S3_PUBLIC_URL,
+      accessKeyId: env.S3_ACCESS_KEY,
+      secretAccessKey: env.S3_SECRET_KEY,
+      forcePathStyle: env.S3_FORCE_PATH_STYLE,
+      recordingsPrefix: env.S3_RECORDINGS_PREFIX,
+      urlTtlSeconds: env.RECORDING_URL_TTL_SECONDS,
+    },
+    recording: {
+      dir: env.ASTERISK_RECORDING_DIR,
+      publicUrl: env.API_PUBLIC_URL.replace(/\/$/, ""),
     },
   };
 };

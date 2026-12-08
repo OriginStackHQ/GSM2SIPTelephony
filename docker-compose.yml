@@ -60,6 +60,9 @@ services:
       MEDIA_EDGE_VERIFY_CERT: ${MEDIA_EDGE_VERIFY_CERT:-yes}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      # Asterisk writes finished recordings here; the API uploads them to S3.
+      - recordings:/var/spool/asterisk/recording
     ports:
       - "5060:5060/udp"
       - "5060:5060/tcp"
@@ -82,6 +85,8 @@ services:
         condition: service_completed_successfully
       asterisk:
         condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
     environment:
       PORT: 3080
       LOG_JSON: ${LOG_JSON:-true}
@@ -103,6 +108,18 @@ services:
       ANSWER_URL_TIMEOUT_MS: ${ANSWER_URL_TIMEOUT_MS:-5000}
       MEDIA_EDGE_TOKEN: ${MEDIA_EDGE_TOKEN}
       MEDIA_EDGE_HEALTH_URL: http://ws-edge:8080/health
+      ASTERISK_RECORDING_DIR: /var/spool/asterisk/recording
+      S3_BUCKET: ${S3_BUCKET:-recordings}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://s3:9000}
+      S3_PUBLIC_URL: ${S3_PUBLIC_URL:-http://localhost:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-telephony}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+      RECORDING_URL_TTL_SECONDS: ${RECORDING_URL_TTL_SECONDS:-3600}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:3080}
+    volumes:
+      - recordings:/var/spool/asterisk/recording
     ports:
       - "3080:3080"
     healthcheck:
@@ -140,5 +157,50 @@ services:
       retries: 10
       start_period: 10s
 
+  # S3-compatible object storage for recordings (development default; point the
+  # API's S3_* variables at real S3 in production and drop these two services).
+  s3:
+    image: cgr.dev/chainguard/minio
+    container_name: s3
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    # Chainguard's image ships only the `minio` binary (no shell or `mc`), so
+    # there is no in-container health probe; `s3-init` handles readiness.
+    # Credentials come from .env, same as the postgres service. Required:
+    # MinIO refuses to start without them.
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_BROWSER: ${MINIO_BROWSER:-off}
+    # Publishing only the API port keeps the admin console off the host by
+    # default (MINIO_BROWSER=off); add "9001:9001" to ports below if you want
+    # the browser UI.
+    ports:
+      - "9000:9000"
+    volumes:
+      - s3-data:/data
+
+  # One-shot: wait for S3, then create the recording bucket. MinIO pulled its
+  # server/client images from Docker Hub, so this uses Chainguard's client. The
+  # `-dev` tag is the variant that ships a shell for the retry loop below; it is
+  # a short-lived local-dev init container, never used in production.
+  s3-init:
+    image: cgr.dev/chainguard/minio-client:latest-dev
+    depends_on:
+      s3:
+        condition: service_started
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET:-recordings}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until mc alias set local http://s3:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do sleep 2; done
+        mc mb --ignore-existing "local/$$S3_BUCKET"
+    restart: "no"
+
 volumes:
   pgdata:
+  recordings:
+  s3-data:

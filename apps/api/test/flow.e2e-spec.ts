@@ -13,7 +13,11 @@ import { createServer, type IncomingHttpHeaders, type Server } from "http";
 import { AddressInfo } from "net";
 import { Pool } from "pg";
 import { v3Payload } from "@gsm2sip-telephony/callback-signature";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { FakeAri } from "./support/fake-ari.js";
+import { FakeS3 } from "./support/fake-s3.js";
 import { waitFor } from "./support/wait-for.js";
 
 const d = process.env.E2E_DATABASE_URL ? describe : describe.skip;
@@ -38,6 +42,9 @@ d("control plane flow", () => {
   const q = async (text: string, params: unknown[] = []) =>
     (await pool.query(text, params)).rows as any[];
   const ari = new FakeAri();
+  const s3 = new FakeS3();
+  let recordingDir = "";
+  const recordingBodies: { headers: IncomingHttpHeaders; body: string }[] = [];
 
   const basic = (credentials: string) =>
     `Basic ${Buffer.from(credentials).toString("base64")}`;
@@ -99,12 +106,21 @@ d("control plane flow", () => {
 
   beforeAll(async () => {
     await ari.start();
+    await s3.start();
+    recordingDir = mkdtempSync(join(tmpdir(), "gsm2sip-rec-"));
+    ari.recordingDir = recordingDir;
     answerServer = createServer((req, res) => {
       let raw = "";
       req.on("data", (c) => (raw += c));
       req.on("end", () => {
         if (req.url === "/message") {
           messageBodies.push({ headers: req.headers, body: raw });
+          res.writeHead(200, { "Content-Type": "text/plain" });
+          res.end("ok");
+          return;
+        }
+        if (req.url === "/recording") {
+          recordingBodies.push({ headers: req.headers, body: raw });
           res.writeHead(200, { "Content-Type": "text/plain" });
           res.end("ok");
           return;
@@ -131,6 +147,14 @@ d("control plane flow", () => {
       WS_CREDENTIAL_KEY: "test-credential-key-0123456789abcdef",
       MEDIA_EDGE_TOKEN: "test-edge-token-0123456789",
       ANSWER_URL_TIMEOUT_MS: "1000",
+      ASTERISK_RECORDING_DIR: recordingDir,
+      S3_BUCKET: "test-recordings",
+      S3_REGION: "us-east-1",
+      S3_ENDPOINT_URL: s3.url,
+      S3_PUBLIC_URL: s3.url,
+      S3_ACCESS_KEY: "test",
+      S3_SECRET_KEY: "test",
+      S3_FORCE_PATH_STYLE: "true",
     });
     // The API does not migrate on boot; apply migrations before it starts.
     const setupPool = createPool({
@@ -154,7 +178,7 @@ d("control plane flow", () => {
       connectionString: process.env.E2E_DATABASE_URL,
     });
     await q(
-      "TRUNCATE accounts, media_grants, calls, messages, routes, numbers, applications, gateways, ps_endpoint_id_ips, ps_endpoints, ps_aors, ps_auths, ps_contacts CASCADE",
+      "TRUNCATE accounts, media_grants, calls, messages, routes, numbers, applications, gateways, recordings, ps_endpoint_id_ips, ps_endpoints, ps_aors, ps_auths, ps_contacts CASCADE",
     );
     const a = await signup("Account A");
     const b = await signup("Account B");
@@ -171,6 +195,8 @@ d("control plane flow", () => {
   afterAll(async () => {
     await app?.close();
     await ari.stop();
+    await s3.stop();
+    if (recordingDir) rmSync(recordingDir, { recursive: true, force: true });
     await new Promise((r) => answerServer?.close(r));
     await pool?.end();
   });
@@ -821,6 +847,112 @@ d("control plane flow", () => {
     const c = (await api("GET", `/v1/calls/${outUuid}?status=live`)).body;
     expect(c.status).toBe("in-progress");
     expect(c.applicationId).toBe(appB);
+  });
+
+  // ---------------------------------------------------------------- recording
+  let recordingId: string;
+  it("records a bridged call: S3 upload, Plivo object, list, stream, callback, delete", async () => {
+    ari.calls.length = 0;
+    const r = await api("POST", `/v1/calls/${outUuid}/record`, {
+      fileFormat: "wav",
+      timeLimit: 30,
+      callbackUrl: `${answerBase}/recording`,
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.message).toBe("call recording started");
+    recordingId = r.body.recording_id;
+    expect(r.body.url).toBe(`/v1/recordings/${recordingId}/stream`);
+
+    const started = ari.find("POST", /\/bridges\/[^/]+\/record/)[0];
+    expect(started.query).toMatchObject({
+      name: recordingId,
+      format: "wav",
+      maxDurationSeconds: "30",
+    });
+
+    // The fake wrote <name>.wav into the shared dir; Asterisk announces completion.
+    ari.emit({
+      type: "RecordingFinished",
+      recording: {
+        name: recordingId,
+        format: "wav",
+        state: "done",
+        duration: 1,
+      },
+    });
+
+    const obj = await waitFor(async () => {
+      const res = await api("GET", `/v1/recordings/${recordingId}`);
+      return res.status === 200 && res.body.recording_url ? res.body : null;
+    }, "recording available");
+    expect(obj).toMatchObject({
+      recording_id: recordingId,
+      call_uuid: outUuid,
+      conference_name: null,
+      recording_format: "wav",
+      recording_type: "normal",
+      resource_uri: `/v1/recordings/${recordingId}`,
+    });
+    expect(Number(obj.recording_duration_ms)).toBeGreaterThanOrEqual(900);
+    expect(Number(obj.recording_end_ms)).toBeGreaterThan(
+      Number(obj.recording_start_ms),
+    );
+
+    const list = await api("GET", `/v1/recordings?call_uuid=${outUuid}`);
+    expect(list.status).toBe(200);
+    expect(list.body.meta.total_count).toBe(1);
+    expect(list.body.objects[0].recording_id).toBe(recordingId);
+
+    // /stream redirects to the presigned S3 URL, which serves the stored WAV.
+    const redirect = await fetch(
+      `${base}/v1/recordings/${recordingId}/stream`,
+      {
+        headers: { Authorization: basic(authA) },
+        redirect: "manual",
+      },
+    );
+    expect(redirect.status).toBe(302);
+    const file = await fetch(redirect.headers.get("location")!);
+    expect(file.status).toBe(200);
+    expect((await file.arrayBuffer()).byteLength).toBeGreaterThan(44);
+
+    const callback = await waitFor(
+      () =>
+        recordingBodies.find((b) =>
+          b.body.includes(`RecordingID=${recordingId}`),
+        ),
+      "recording callback",
+    );
+    expect(
+      Object.fromEntries(new URLSearchParams(callback.body)),
+    ).toMatchObject({
+      CallUUID: outUuid,
+      RecordingID: recordingId,
+      Event: "Recording",
+    });
+
+    expect((await api("DELETE", `/v1/recordings/${recordingId}`)).status).toBe(
+      204,
+    );
+    expect((await api("GET", `/v1/recordings/${recordingId}`)).status).toBe(
+      404,
+    );
+    expect(s3.objects.size).toBe(0);
+  });
+
+  it("refuses to record a call that is not bridged", async () => {
+    // NUMBER_2 is free again after the busy call; NUMBER still owns the live call.
+    const created = await api("POST", "/v1/calls", {
+      fromNumber: NUMBER_2,
+      toNumber: CALLER,
+      answerUrl: `${answerBase}/answer`,
+    });
+    expect(created.status).toBe(201);
+    const uuid = created.body.uuid;
+    expect((await api("POST", `/v1/calls/${uuid}/record`, {})).status).toBe(
+      409,
+    );
+    expect((await api("DELETE", `/v1/calls/${uuid}`)).status).toBe(204);
   });
 
   it("hangup via API completes the call and tears both legs down", async () => {
