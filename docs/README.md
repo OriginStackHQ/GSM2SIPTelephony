@@ -761,8 +761,17 @@ DELETE /v1/recordings/{id}
   retention job.
 - Storage is S3 only (`S3_*` env): `S3_BUCKET` is required, so the API refuses
   to boot without it. Compose runs MinIO as the `s3` service for development.
-- The `<Record>` XML verb is not implemented yet; recording is started through
-  the REST API.
+- `<Record>` in the Answer XML records the whole session once the application
+  leg is bridged. It must set `recordSession="true"` or
+  `startOnDialAnswer="true"`; a bare `<Record>` (Plivo's voicemail-style caller
+  recording) and a standalone `<Record>` are rejected.
+  Honoured attributes: `maxLength` (time limit; default 60), and the outbound
+  notifications `callbackUrl`/`callbackMethod` (final values when the file is
+  ready) and `action`/`method` (Plivo's "initial request", sent once at start
+  with `-1` durations; its returned XML is not executed).
+  `timeout`, `finishOnKey`, and `playBeep` are parsed for validation but ignored,
+  as Plivo ignores them for session recordings. `fileFormat` must be `wav`
+  (mp3 is not supported) and `recordChannelType` must be `mono`.
 
 ## 6. Per-call `extraHeaders`
 

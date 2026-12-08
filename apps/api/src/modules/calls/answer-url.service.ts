@@ -11,7 +11,7 @@ import {
   normalizeExtraHeaders,
   parseExtraHeaders,
 } from "./extra-headers.js";
-import { parseAnswer, type AnswerSpec } from "./answer.js";
+import { parseAnswer, type AnswerSpec, type RecordSpec } from "./answer.js";
 import { assertSafeUrl, urlShapeProblem } from "./safe-url.js";
 import { CallbacksService } from "../callbacks/callbacks.service.js";
 import type { CallbackParams } from "../callbacks/callback-types.js";
@@ -36,6 +36,8 @@ export interface ResolvedTarget {
   statusCallbackUrl?: string | null;
   statusCallbackMethod: "POST" | "GET";
   statusCallbackSecret?: string | null;
+  /** `<Record>` from the Answer XML, started once the app leg answers. */
+  record?: RecordSpec | null;
 }
 
 export class AnswerUrlError extends Error {
@@ -196,6 +198,28 @@ export class AnswerUrlService {
       });
       if (problem) throw new AnswerUrlError(problem);
     }
+    const record = spec.record ?? null;
+    if (record) {
+      if (record.recordChannelType && record.recordChannelType !== "mono")
+        throw new AnswerUrlError("Record recordChannelType must be mono");
+      if (
+        record.maxLength !== undefined &&
+        (record.maxLength < 1 || record.maxLength > 14_400)
+      )
+        throw new AnswerUrlError(
+          "Record maxLength must be between 1 and 14400 seconds",
+        );
+      for (const [field, value] of [
+        ["action", record.action],
+        ["callbackUrl", record.callbackUrl],
+      ] as const) {
+        if (!value) continue;
+        const problem = urlShapeProblem(value, "answer", {
+          allowInsecure: this.allowInsecure,
+        });
+        if (problem) throw new AnswerUrlError(`Record ${field}: ${problem}`);
+      }
+    }
     const resolved: ResolvedTarget = {
       codec,
       uri: spec.uri,
@@ -210,6 +234,7 @@ export class AnswerUrlService {
       statusCallbackSecret: spec.statusCallbackUrl
         ? media.callbackSecret
         : null,
+      record,
     };
     this.log.debug(`resolved ${media.name} for ${ctx.callUuid}: ${codec}`);
     return resolved;

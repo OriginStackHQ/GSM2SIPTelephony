@@ -127,8 +127,12 @@ d("control plane flow", () => {
         }
         answerBodies.push(raw);
         res.writeHead(200, { "Content-Type": "application/xml" });
+        // /answer-record exercises the <Record> verb alongside <Stream>.
+        const record = req.url?.startsWith("/answer-record")
+          ? '<Record recordSession="true" maxLength="30" playBeep="false"/>'
+          : "";
         res.end(
-          `<Response><Stream bidirectional="true">wss://127.0.0.1:9/media</Stream></Response>`,
+          `<Response>${record}<Stream bidirectional="true">wss://127.0.0.1:9/media</Stream></Response>`,
         );
       });
     });
@@ -953,6 +957,74 @@ d("control plane flow", () => {
       409,
     );
     expect((await api("DELETE", `/v1/calls/${uuid}`)).status).toBe(204);
+  });
+
+  it("starts a session recording from <Record> in the Answer XML", async () => {
+    const app = await api("POST", "/v1/applications", {
+      name: "record-xml",
+      answerUrl: `${answerBase}/answer-record`,
+    });
+    expect(app.status).toBe(201);
+    expect(
+      (
+        await api("PATCH", `/v1/numbers/${encodeURIComponent(NUMBER_2)}`, {
+          applicationId: app.body.id,
+        })
+      ).status,
+    ).toBe(200);
+
+    ari.calls.length = 0;
+    ari.recordRequests.length = 0;
+    ari.emit({
+      type: "StasisStart",
+      args: ["inbound", NUMBER_2, CALLER, "PJSIP/1001"],
+      channel: { id: "gsm-xml-1", name: "x", state: "Ring" },
+    });
+    const orig = await waitFor(
+      () => ari.find("POST", /^\/channels$/)[0],
+      "app leg originate",
+    );
+    const inboundId = orig.query.appArgs.split(",")[1];
+    ari.emit({
+      type: "StasisStart",
+      args: ["app-leg", inboundId],
+      channel: { id: orig.query.channelId, name: "x", state: "Up" },
+    });
+
+    const recorded = await waitFor(
+      () => ari.recordRequests.find((r) => r.target.startsWith("bridge:")),
+      "bridge recording started from XML",
+    );
+    expect(recorded.format).toBe("wav");
+
+    ari.emit({
+      type: "RecordingFinished",
+      recording: {
+        name: recorded.name,
+        format: "wav",
+        state: "done",
+        duration: 1,
+      },
+    });
+    const obj = await waitFor(async () => {
+      const res = await api("GET", `/v1/recordings/${recorded.name}`);
+      return res.body.recording_url ? res.body : null;
+    }, "XML recording available");
+    expect(obj.call_uuid).toBe(inboundId);
+
+    // Caller hangs up, then clean up the recording and the number binding.
+    ari.emit({
+      type: "ChannelDestroyed",
+      cause: 16,
+      cause_txt: "x",
+      channel: { id: "gsm-xml-1", name: "x", state: "Up" },
+    });
+    expect(
+      (await api("DELETE", `/v1/recordings/${recorded.name}`)).status,
+    ).toBe(204);
+    await api("PATCH", `/v1/numbers/${encodeURIComponent(NUMBER_2)}`, {
+      applicationId: null,
+    });
   });
 
   it("hangup via API completes the call and tears both legs down", async () => {

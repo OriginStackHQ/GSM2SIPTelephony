@@ -47,6 +47,8 @@ export interface StartRecordingInput {
   fromNumber: string;
   toNumber: string;
   dto: StartRecordingDto;
+  action?: string;
+  actionMethod?: CallbackMethod;
 }
 
 const DEFAULT_TIME_LIMIT_S = 60;
@@ -133,6 +135,8 @@ export class RecordingsService {
         .where(eq(recordings.id, id));
       throw new BadGatewayException(`could not start recording: ${reason}`);
     }
+    if (input.action)
+      await this.notifyActionStart(row, input.action, input.actionMethod);
     return row;
   }
 
@@ -353,6 +357,34 @@ export class RecordingsService {
       return match ? join(this.dir, match) : null;
     } catch {
       return null;
+    }
+  }
+
+  private async notifyActionStart(
+    row: Recording,
+    url: string,
+    method?: CallbackMethod,
+  ): Promise<void> {
+    try {
+      const secret = await this.accounts.callbackSecret(row.accountId);
+      this.callbacks.notify(
+        secret,
+        { url, method: method ?? "POST" },
+        {
+          CallUUID: row.callUuid,
+          RecordingID: row.id,
+          RecordUrl: null,
+          RecordingDuration: -1,
+          RecordingDurationMs: -1,
+          RecordingStartMs: -1,
+          RecordingEndMs: -1,
+        },
+        "recording",
+      );
+    } catch (e) {
+      this.log.warn(
+        `recording action callback for ${row.id} failed: ${(e as Error).message}`,
+      );
     }
   }
 

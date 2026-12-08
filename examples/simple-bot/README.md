@@ -1,9 +1,9 @@
 # simple-bot
 
 Minimal voice bot for the GSM2SIPTelephony stack. It serves an
-**Answer URL** (`POST /answer` → `<Response><Stream>`) and a **μ-law 8 kHz media
-WebSocket** (`/ws`) handled by Pipecat's `PlivoFrameSerializer`, and can place
-**outbound calls** through the control plane's REST API.
+**Answer URL** (`POST /answer` → `<Response><Record><Stream>`) and a **μ-law
+8 kHz media WebSocket** (`/ws`) handled by Pipecat's `PlivoFrameSerializer`, and
+can place **outbound calls** through the control plane's REST API.
 
 The account's `authId`/`authToken` from `POST /v1/accounts` are read as
 `AUTH_ID`/`AUTH_TOKEN` and sent as HTTP Basic auth.
@@ -44,11 +44,13 @@ uv run simple_bot.py --port 7860
 
 Endpoints:
 
-- `GET|POST /answer` — Answer URL; returns the `<Stream>` XML. It embeds the
-  caller's `CallUUID`/`From`/`To`/`Direction`, and adds every extra
-  Answer URL param (Plivo's `extraHeaders` pairs) as an individual query param
-  on the WebSocket URL. The `answer_url` query wins over the form body.
+- `GET|POST /answer` — Answer URL; returns the `<Stream>` XML with a session
+  `<Record>`. It embeds the caller's `CallUUID`/`From`/`To`/`Direction`, and adds
+  every extra Answer URL param (Plivo's `extraHeaders` pairs) as an individual
+  query param on the WebSocket URL. The `answer_url` query wins over the form
+  body.
 - `GET|POST /hangup` — Hangup URL; acknowledges the end-of-call callback.
+- `GET|POST /recording` — Recording callback; logs the finished recording.
 - `WS /ws` — Plivo media stream (the stack's `ws-edge` relays Asterisk audio here).
 - `POST /start` — Outbound call; `POST /v1/calls` with Basic auth (below).
 - `GET /health` — liveness probe.
@@ -56,6 +58,11 @@ Endpoints:
 The bot registers an `end_conversation` tool. When the caller says goodbye, the
 LLM calls it: the bot says a short goodbye, pushes `EndWorkerFrame`, and closes
 the WebSocket. The relay closes the call leg on a normal close (`1000`).
+
+Every call is recorded: `/answer` returns `<Record recordSession="true">` next to
+`<Stream>`, so the stack records both parties for the whole session and posts the
+finished WAV back to `/recording` (`RecordUrl`, `RecordingDurationMs`). This
+needs the stack's S3 and shared recording volume, which it requires anyway.
 
 The bot must listen on `0.0.0.0` so the `ws-edge` container can reach it via
 `host.docker.internal`.

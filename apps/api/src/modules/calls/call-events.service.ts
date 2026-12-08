@@ -29,6 +29,7 @@ import { CallOriginationService } from "./call-origination.service.js";
 import { CallSession, CallSessions } from "./call-sessions.js";
 import { normalizeEndpoint } from "./dial-string.js";
 import { AnswerUrlError } from "./answer-url.service.js";
+import { RecordingsService } from "../recordings/recordings.service.js";
 
 /**
  * Reacts to ARI events. Stasis args (see extensions.conf and CallsService):
@@ -49,6 +50,7 @@ export class CallEventsService {
     private readonly origination: CallOriginationService,
     private readonly mediaFactory: CallMediaFactory,
     private readonly accounts: AccountsService,
+    private readonly recordings: RecordingsService,
   ) {}
 
   @OnEvent("ari.StasisStart")
@@ -243,6 +245,12 @@ export class CallEventsService {
         session,
         session.appChannelId,
         `app-leg,${callUuid}`,
+        {
+          onResolved: (r) => {
+            if (r.record && !session.recordStarted)
+              session.recordSpec = r.record;
+          },
+        },
       );
       if (session.ended) await this.ari.hangup(session.appChannelId, 16);
     } catch (e) {
@@ -279,6 +287,11 @@ export class CallEventsService {
         s,
         s.appChannelId,
         `app-leg,${callUuid}`,
+        {
+          onResolved: (r) => {
+            if (r.record && !s.recordStarted) s.recordSpec = r.record;
+          },
+        },
       );
       if (s.ended) await this.ari.hangup(s.appChannelId, 16);
     } catch (e) {
@@ -310,6 +323,38 @@ export class CallEventsService {
     } else {
       await this.ari.addToBridge(s.bridgeId, [appChannelId]);
       this.life.clearWatchdog(s);
+    }
+    await this.startXmlRecording(s);
+  }
+
+  private async startXmlRecording(s: CallSession): Promise<void> {
+    const spec = s.recordSpec;
+    if (!spec || s.recordStarted || !s.bridgeId) return;
+    if (!spec.recordSession && !spec.startOnDialAnswer) return;
+    s.recordStarted = true;
+    try {
+      await this.recordings.start({
+        accountId: s.gateway.accountId,
+        callUuid: s.callUuid,
+        bridgeId: s.bridgeId,
+        applicationId: s.media.id,
+        fromNumber: s.fromNumber,
+        toNumber: s.toNumber,
+        dto: {
+          timeLimit: spec.maxLength,
+          fileFormat: "wav",
+          callbackUrl: spec.callbackUrl,
+          callbackMethod: spec.callbackMethod,
+          recordChannelType: "mono",
+        },
+        action: spec.action,
+        actionMethod: spec.actionMethod,
+      });
+    } catch (e) {
+      s.recordStarted = false;
+      this.log.warn(
+        `could not start XML recording for ${s.callUuid}: ${(e as Error).message}`,
+      );
     }
   }
 
@@ -354,6 +399,8 @@ export class CallEventsService {
     this.sessions.bind(newChannelId, s, "app");
     await this.ari.removeFromBridge(s.bridgeId, previous);
     await this.ari.hangup(previous, 16);
+    if (!s.recordSpec && pending.record) s.recordSpec = pending.record;
+    await this.startXmlRecording(s);
     // The media transfer already succeeded; a DB hiccup must not tear the
     // call down through onStasisStart's catch.
     try {

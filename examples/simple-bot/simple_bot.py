@@ -1,7 +1,8 @@
 """Inbound media bot for the GSM2SIPTelephony stack.
 
 Speaks the audio streaming contract the stack uses: an Answer URL that
-returns ``<Response><Stream>`` and a μ-law 8 kHz media WebSocket handled by
+returns ``<Response>`` with a ``<Record>`` session recording and a
+``<Stream>``, plus a μ-law 8 kHz media WebSocket handled by
 ``PlivoFrameSerializer``. Point the application's Answer URL at
 ``http://host.docker.internal:7860/answer``.
 
@@ -238,10 +239,12 @@ async def answer(request: Request) -> Response:
         }
     )
     ws_url = f"ws://{host}/ws?{query}"
+    recording_callback_url = f"http://{host}/recording"
     logger.info("Answer for call {}: {}", call_id, ws_url)
 
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
+  <Record recordSession="true" callbackUrl="{escape(recording_callback_url)}"/>
   <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000">
     {escape(ws_url)}
   </Stream>
@@ -252,6 +255,33 @@ async def answer(request: Request) -> Response:
 @app.api_route("/hangup", methods=["GET", "POST"])
 async def hangup(request: Request) -> Response:
     """Hangup URL: acknowledge the end-of-call callback."""
+    return Response("ok", media_type="text/plain")
+
+
+@app.api_route("/recording", methods=["GET", "POST"])
+async def recording(request: Request) -> Response:
+    """Recording callback: log the finished recording."""
+    form: dict[str, str] = {}
+    if request.method == "POST":
+        form.update(
+            dict(
+                parse_qsl(
+                    (await request.body()).decode("utf-8"),
+                    keep_blank_values=True,
+                )
+            )
+        )
+    form.update(dict(request.query_params))
+
+    logger.info(
+        "Recording callback: callId={} recordingId={} url={} duration={}ms failed={} reason={}",
+        form.get("CallUUID"),
+        form.get("RecordingID"),
+        form.get("RecordUrl"),
+        form.get("RecordingDurationMs"),
+        form.get("RecordingFailed"),
+        form.get("ErrorReason"),
+    )
     return Response("ok", media_type="text/plain")
 
 

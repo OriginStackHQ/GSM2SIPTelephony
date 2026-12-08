@@ -1,11 +1,18 @@
 import { Injectable } from "@nestjs/common";
 import { AriClient } from "../ari/ari.client.js";
 import { MediaGrantsService } from "../media-grants/media-grants.service.js";
-import { AnswerUrlService } from "./answer-url.service.js";
+import { AnswerUrlService, type ResolvedTarget } from "./answer-url.service.js";
+import type { CallMedia } from "./call-media.js";
 import { CallSession } from "./call-sessions.js";
 import { buildAppDial } from "./dial-string.js";
 
 export const APP_LEG_TIMEOUT_S = 30;
+
+export interface OriginateAppLegOptions {
+  media?: CallMedia;
+  extraHeaders?: string | null;
+  onResolved?: (resolved: ResolvedTarget) => void;
+}
 
 /** Originates the application leg (WebSocket media) for a call session. */
 @Injectable()
@@ -21,9 +28,11 @@ export class CallOriginationService {
     s: CallSession,
     channelId: string,
     args: string,
-    media = s.media,
-    extraHeaders: string | null = s.extraHeaders,
-  ) {
+    opts: OriginateAppLegOptions = {},
+  ): Promise<ResolvedTarget> {
+    const media = opts.media ?? s.media;
+    const extraHeaders =
+      opts.extraHeaders !== undefined ? opts.extraHeaders : s.extraHeaders;
     const resolved = await this.answerUrls.resolve(media, {
       callUuid: s.callUuid,
       fromNumber: s.fromNumber,
@@ -33,6 +42,7 @@ export class CallOriginationService {
         s.direction === "inbound" && !s.answered ? "ringing" : "in-progress",
       extraHeaders,
     });
+    opts.onResolved?.(resolved);
     const grant = await this.grants.create({
       accountId: s.gateway.accountId,
       callUuid: s.callUuid,
@@ -64,5 +74,6 @@ export class CallOriginationService {
       timeout: APP_LEG_TIMEOUT_S,
       channelId,
     });
+    return resolved;
   }
 }

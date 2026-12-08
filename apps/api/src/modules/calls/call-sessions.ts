@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import type { CallDirection, Gateway } from "@gsm2sip-telephony/database";
 import type { CallMedia } from "./call-media.js";
+import type { RecordSpec } from "./answer.js";
 
 export interface CallSession {
   callUuid: string;
@@ -19,12 +20,17 @@ export interface CallSession {
   ringingNotified?: boolean;
   /** Effective `key1=value1,key2=value2` `extraHeaders` for the current application leg. */
   extraHeaders: string | null;
+  /** `<Record>` from the Answer XML of the initial application leg. */
+  recordSpec?: RecordSpec | null;
+  /** The XML recording has been started (once per call). */
+  recordStarted?: boolean;
   watchdog?: NodeJS.Timeout;
   /** Replacement application leg in flight (transfer); applied when it answers. */
   pendingTransfer?: {
     channelId: string;
     media: CallMedia;
     extraHeaders: string | null;
+    record?: RecordSpec | null;
     /** Cleared if the replacement leg never answers. */
     timer?: NodeJS.Timeout;
   };

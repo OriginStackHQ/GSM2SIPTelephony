@@ -232,6 +232,91 @@ describe("answerUrl and answer parsing", () => {
       ),
     ).toMatchObject({ uri: "wss://x", bidirectional: true });
   });
+
+  it("parses a <Record> element alongside <Stream>", () => {
+    expect(
+      parseAnswer(
+        `<Response><Record recordSession="true" maxLength="30" timeout="5" finishOnKey="#" playBeep="false" fileFormat="wav" callbackUrl="https://app.example.com/rec" callbackMethod="GET"/><Stream>wss://x</Stream></Response>`,
+      ),
+    ).toMatchObject({
+      uri: "wss://x",
+      record: {
+        recordSession: true,
+        maxLength: 30,
+        timeout: 5,
+        finishOnKey: "#",
+        playBeep: false,
+        fileFormat: "wav",
+        callbackUrl: "https://app.example.com/rec",
+        callbackMethod: "GET",
+      },
+    });
+  });
+
+  it("rejects multiple <Record> elements and a standalone <Record>", () => {
+    expect(() =>
+      parseAnswer(
+        "<Response><Record/><Record/><Stream>wss://x</Stream></Response>",
+      ),
+    ).toThrow(/more than one/);
+    expect(() => parseAnswer("<Response><Record/></Response>")).toThrow(
+      /standalone/,
+    );
+  });
+
+  it("rejects malformed <Record> attributes", () => {
+    expect(() =>
+      parseAnswer(
+        '<Response><Record playBeep="maybe"/><Stream>wss://x</Stream></Response>',
+      ),
+    ).toThrow(/playBeep/);
+    expect(() =>
+      parseAnswer(
+        '<Response><Record maxLength="soon"/><Stream>wss://x</Stream></Response>',
+      ),
+    ).toThrow(/maxLength/);
+  });
+
+  it("parses startOnDialAnswer and the JSON record variant", () => {
+    expect(
+      parseAnswer(
+        '<Response><Record startOnDialAnswer="true" maxLength="30"/><Stream>wss://x</Stream></Response>',
+      ),
+    ).toMatchObject({ record: { startOnDialAnswer: true, maxLength: 30 } });
+    expect(
+      parseAnswer(
+        JSON.stringify({
+          uri: "wss://x",
+          record: { startOnDialAnswer: true, maxLength: 30, fileFormat: "wav" },
+        }),
+      ),
+    ).toMatchObject({
+      uri: "wss://x",
+      record: { startOnDialAnswer: true, maxLength: 30, fileFormat: "wav" },
+    });
+  });
+
+  it("requires an explicit session mode for <Record>", () => {
+    expect(() =>
+      parseAnswer("<Response><Record/><Stream>wss://x</Stream></Response>"),
+    ).toThrow(/recordSession/);
+    expect(() =>
+      parseAnswer(JSON.stringify({ uri: "wss://x", record: {} })),
+    ).toThrow(/recordSession/);
+  });
+
+  it("rejects non-wav or malformed <Record> timing", () => {
+    expect(() =>
+      parseAnswer(
+        '<Response><Record recordSession="true" fileFormat="mp3"/><Stream>wss://x</Stream></Response>',
+      ),
+    ).toThrow(/fileFormat must be wav/);
+    expect(() =>
+      parseAnswer(
+        '<Response><Record recordSession="true" finishOnKey="abc"/><Stream>wss://x</Stream></Response>',
+      ),
+    ).toThrow(/finishOnKey/);
+  });
 });
 
 describe("extra headers", () => {

@@ -270,8 +270,13 @@ export class CallsService {
         session,
         nextId,
         `transfer-leg,${uuid}`,
-        pending.media,
-        null,
+        {
+          media: pending.media,
+          extraHeaders: null,
+          onResolved: (r) => {
+            if (r.record && !session.recordStarted) pending.record = r.record;
+          },
+        },
       );
       // The leg can answer before originateAppLeg() returns; only arm the
       // watchdog if this pending transfer is still the active one.
