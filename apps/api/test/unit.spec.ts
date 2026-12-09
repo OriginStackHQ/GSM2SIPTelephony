@@ -583,6 +583,24 @@ describe("update DTOs can clear optional fields with null", () => {
     ).toBe(true);
   });
 
+  it("outbound SMS messageUrl is optional and validated", () => {
+    const base = {
+      fromNumber: "+14155550100",
+      toNumber: "+919876543210",
+      text: "hi",
+      applicationId: "00000000-0000-4000-8000-000000000000",
+    };
+    expect(
+      ok(sendMessageSchema, {
+        ...base,
+        messageUrl: "https://example.com/sms",
+        messageMethod: "GET",
+      }),
+    ).toBe(true);
+    for (const messageUrl of ["https://[", "https://exa mple.com", "ftp://x.y"])
+      expect(ok(sendMessageSchema, { ...base, messageUrl })).toBe(false);
+  });
+
   it("number applicationId accepts null (unbind)", () => {
     expect(ok(updateNumberSchema, { applicationId: null })).toBe(true);
   });

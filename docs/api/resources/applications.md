@@ -31,7 +31,7 @@ An application describes your webhook endpoints for voice and SMS. There is no t
 | `fallbackMethod`    | `POST` \| `GET` | Default `POST`.                                                            |
 | `hangupUrl`         | string \| null  | Defaults to `answerUrl`.                                                   |
 | `hangupMethod`      | `POST` \| `GET` | Default `POST`.                                                            |
-| `messageUrl`        | string \| null  | Inbound SMS and outbound delivery status callbacks.                        |
+| `messageUrl`        | string \| null  | Inbound SMS and outbound delivery status callbacks; `POST /v1/messages` can override it per message. |
 | `messageMethod`     | `POST` \| `GET` | Default `POST`.                                                            |
 | `enabled`           | boolean         | Disabled applications resolve no new calls.                                |
 

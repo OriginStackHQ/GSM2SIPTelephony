@@ -287,6 +287,8 @@ encoding       varchar(16)      -- GSM7 | UCS2 | 8BIT | UNKNOWN
 smsc           varchar(64)      -- service centre from X-SMS-Smsc
 smsc_status    varchar(32)      -- raw X-SMS-Status
 reported_at    timestamptz      -- X-SMS-At from the delivery report
+message_url    varchar(500)     -- per-message callback override
+message_method varchar(8)       -- POST | GET for message_url
 ```
 
 - Inbound `X-SMS-Received` sets `createdAt` (the gateway's arrival time).
@@ -493,7 +495,10 @@ Ring and hangup callbacks use the same form/query encoding and V3 signature:
 #### 5.2.2 SMS callbacks (`messageUrl`)
 
 Uses the same form/query encoding and V3 signature as §5.2.1. `messageUrl` is
-called for every message event of an application.
+called for every message event of an application. `POST /v1/messages` may set a
+per-message `messageUrl`/`messageMethod`; it is stored on the message row and
+takes precedence over the application's for every later event (including
+delivery reports).
 
 - inbound SMS stored from the gateway: `message.received`
 - outbound `POST /v1/messages` (`applicationId` required; SMS still uses an application):
@@ -1184,7 +1189,8 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
   `messageUrl` are validated URLs; no per-app secret.
 - Grants: create, redeem, wrong `callId`, expiry, call-not-live, encryption.
 - Messages: `X-SMS-Received` → `createdAt`; parts/encoding measured at send;
-  report fields (`smsc`, `smscStatus`, `encoding`, `reportedAt`).
+  report fields (`smsc`, `smscStatus`, `encoding`, `reportedAt`); per-message
+  `messageUrl` override used for later reports.
 - Pagination: `limit`/`offset` clamping and the Plivo `meta` envelope.
 - Logging: `X-Request-Id` echo/generate; JSON `requestId`.
 - Shutdown: live calls finalized on `SIGTERM`; new calls return 503.

@@ -1,6 +1,6 @@
 # Message events
 
-Sent to the application's `messageUrl` (when set) for every SMS event of that application. Form-encoded on POST or query params on GET, signed per [signatures.md](signatures.md), with `X-GSM-Event: <event>`.
+Sent to the message's `messageUrl` when set at send time, otherwise the application's `messageUrl`, for every SMS event. Form-encoded on POST or query params on GET, signed per [signatures.md](signatures.md), with `X-GSM-Event: <event>`.
 
 ## Fields
 

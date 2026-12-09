@@ -10,7 +10,7 @@ The platform calls your URLs for call and SMS events. Every callback is HTTP POS
 | Fallback Answer URL | `fallbackAnswerUrl`                                      | `StartApp` when the primary fails       |
 | Ring URL            | `ringUrl` (outbound only)                                | `Ring`                                  |
 | Hangup URL          | `hangupUrl` (defaults to `answerUrl`)                    | `Hangup`                                |
-| Message URL         | `messageUrl`                                             | `message.*`                             |
+| Message URL         | `messageUrl` (per message or application)                | `message.*`                             |
 | Stream status URL   | `<Stream statusCallbackUrl>` returned by your Answer URL | stream `started` / `stopped` / `failed` |
 | Recording callback  | `callbackUrl` on start-recording or `<Record>`           | recording finished                      |
 

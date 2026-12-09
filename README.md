@@ -98,7 +98,8 @@ with `X-GSM2SIP-Signature-V3`. Outbound `ringUrl` fires when Asterisk accepts th
 originate (this gateway sends no SIP `180`); inbound uses the real ARI `Ring`
 state. See `docs/README.md` §5.2.
 
-SMS events go to the application's `messageUrl` (when set) as Plivo-style
+SMS events go to the message's `messageUrl` (per-send override) or the
+application's `messageUrl` (when set) as Plivo-style
 form/query parameters (`From`, `To`, `MessageUUID`, `Type`, `Direction`, `Status`,
 `Text` inbound, `Units` outbound, `Event`), signed with the V3 headers and the
 account's callback secret; see `docs/README.md` §5.2.2.

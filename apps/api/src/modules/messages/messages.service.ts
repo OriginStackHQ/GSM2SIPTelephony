@@ -88,6 +88,8 @@ export class MessagesService {
         encoding: measure.encoding,
         gatewayId: num.gatewayId,
         applicationId: dto.applicationId,
+        messageUrl: dto.messageUrl,
+        messageMethod: dto.messageMethod,
       })
       .returning();
     this.notifyCallback(callbackSecret, app, created, "message.initiated");
@@ -173,7 +175,7 @@ export class MessagesService {
     );
   }
 
-  /** Load the message's application (for `messageUrl` callbacks) in the caller's transaction. */
+  /** Load the message's application (for `messageUrl` fallback) in the caller's transaction. */
   async appFor(tx: Transaction, m: Message): Promise<Application | null> {
     if (!m.applicationId) return null;
     // Read through the caller's transaction, not the shared pool.
@@ -190,17 +192,22 @@ export class MessagesService {
     return app ?? null;
   }
 
-  /** Form/query callbacks to the application's `messageUrl`. */
+  /** Form/query callbacks to the message's `messageUrl`, else the application's. */
   notifyCallback(
     secret: string | null,
     app: Application | null,
     m: Message,
     event: MessageEvent,
   ) {
-    if (!app?.messageUrl) return;
+    // Stored on the row, so late delivery reports reach the same URL.
+    const url = m.messageUrl ?? app?.messageUrl;
+    if (!url) return;
+    // Resolve the method with the URL it belongs to, defaulting to POST.
+    const method =
+      (m.messageUrl ? m.messageMethod : app?.messageMethod) ?? "POST";
     this.callbacks.notify(
       secret,
-      { url: app.messageUrl, method: app.messageMethod },
+      { url, method },
       messageCallback(
         {
           messageUuid: m.uuid,

@@ -11,7 +11,7 @@ import {
   varchar,
 } from "drizzle-orm/pg-core";
 import { accounts } from "./account.entity.js";
-import { applications } from "./application.entity.js";
+import { applications, type CallbackMethod } from "./application.entity.js";
 import { gateways } from "./gateway.entity.js";
 
 /** Runtime list + derived type, so controllers can validate the query value. */
@@ -46,6 +46,11 @@ export const messages = pgTable(
     error: text("error"),
     gatewayId: uuid("gateway_id"),
     applicationId: uuid("application_id"),
+    /** Per-message callback override; null falls back to the application's `messageUrl`. */
+    messageUrl: varchar("message_url", { length: 500 }),
+    messageMethod: varchar("message_method", {
+      length: 8,
+    }).$type<CallbackMethod>(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -76,6 +81,10 @@ export const messages = pgTable(
       columns: [t.applicationId],
       foreignColumns: [applications.id],
     }).onDelete("set null"),
+    check(
+      "messages_message_method_check",
+      sql`${t.messageMethod} is null or ${t.messageMethod} in ('POST', 'GET')`,
+    ),
   ],
 );
 
