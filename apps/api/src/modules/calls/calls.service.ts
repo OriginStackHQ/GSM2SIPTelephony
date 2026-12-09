@@ -54,7 +54,7 @@ export class CallsService {
   ) {}
 
   /**
-   * PLAN §6.3. Dial the GSM leg through the chosen number; the call enters the Stasis app
+   * Dial the GSM leg through the chosen number; the call enters the Stasis app
    * once the remote party answers, and CallEventsService then attaches the application.
    */
   async create(accountId: string, dto: CreateCallDto) {

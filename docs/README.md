@@ -2,7 +2,8 @@
 
 Status: current
 Scope: GSM2SIPTelephony control plane, Asterisk `chan_websocket`, bot media legs
-Related: `PLAN.md` §6.5, §7, `apps/api/src/modules/calls/dial-string.ts`
+Related: `apps/api/src/modules/calls/dial-string.ts`
+API reference: [`api/README.md`](api/README.md)
 
 ## Current implementation
 
@@ -28,8 +29,7 @@ Related: `PLAN.md` §6.5, §7, `apps/api/src/modules/calls/dial-string.ts`
   IPv4-mapped, NAT64, 6to4, and zone IDs are handled.
 - **Codec**: μ-law only. `apps/ws-edge/src/wire.ts` (`mediaFormat()` /
   `frameSizeFor()`), `apps/api/src/modules/media-grants/media-grants.service.ts`,
-  and `packages/database/src/schema/media-grant.entity.ts` allow only `ulaw`;
-  migration `0016_media_grant_codec_ulaw` sets the DB check.
+  and `packages/database/src/schema/media-grant.entity.ts` allow only `ulaw`.
 - **Accounts**: each tenant has `auth_id` + `auth_token` (HTTP Basic,
   Plivo-style) and one callback secret encrypted with `WS_CREDENTIAL_KEY`.
   `POST /v1/accounts` issues them once; there is no platform API key. The
@@ -72,8 +72,7 @@ return `404`.
   `callbackSecret` **once**. Set `SIGNUP_ENABLED=false` to make creation
   operator-only.
 - **Authentication**: HTTP Basic `auth_id:auth_token`, Plivo-style. The token is
-  hashed (SHA-256) at rest and compared in constant time. `X-API-Key` and
-  `API_KEY` are gone.
+  hashed (SHA-256) at rest and compared in constant time.
 - **Self endpoints**: `GET/PATCH /v1/accounts/me`,
   `POST /v1/accounts/me/token` (rotates immediately),
   `POST /v1/accounts/me/callback-secret`, and `POST /v1/accounts/me/close`
@@ -860,14 +859,13 @@ In `CallOriginationService.originateAppLeg()`
 `ari.originate()`:
 
 1. Determine the route (§3.1–§3.3).
-2. SIP: no grant.
-3. Edge: request the application's `answerUrl` with `answerMethod` (§5.2); the
+2. Edge: request the application's `answerUrl` with `answerMethod` (§5.2); the
    response wins for
    `contentType`, `bidirectional`, `keepCallAlive`, and `statusCallback*`;
    omitted fields fall back to the application defaults, then Plivo defaults;
    resolve `extraHeaders` precedence (§6); use `codec=ulaw`; insert a
    `media_grants` row.
-4. Pass `grantId` and `codec` into `DialContext`.
+3. Pass `grantId` and `codec` into `DialContext`.
 
 Transfer (`CallsService.transfer()`,
 `apps/api/src/modules/calls/calls.service.ts`) resolves the **target**
@@ -899,10 +897,7 @@ On connection:
 3. Open the upstream WebSocket:
    - `uri` from the grant;
    - system TLS trust only; no `Authorization` header is sent to the bot;
-   - **Plivo:** no subprotocol, no query parameters; `extraHeaders` goes in `start`;
-   - **Opaque Asterisk:** forward the media and the non-`grant` query
-     parameters (`callId`, `toNumber`, `fromNumber`, `gateway`, `direction`,
-     `extraHeaders`).
+   - **Plivo:** no subprotocol, no query parameters; `extraHeaders` goes in `start`.
 4. Start relaying.
 
 ### 8.3 Asterisk control (edge-internal)
@@ -1100,14 +1095,14 @@ Add `MEDIA_EDGE_URI`, `MEDIA_EDGE_USER`, `MEDIA_EDGE_PASSWORD`,
 
 ### 10.1 Asterisk config
 
-The API no longer writes or reloads Asterisk config. The `[edge]` section is
+The API does not write or reload Asterisk config. The `[edge]` section is
 deployed once and operator-managed; any other sections are manual-only. Dynamic
 URLs live in the database and the grant, not in Asterisk config, so there is no
 config-injection surface.
 
 ### 10.2 SSRF
 
-Asterisk no longer dials user URLs; the API validates them. Apply the same
+Asterisk does not dial user URLs; the API validates them. Apply the same
 policy to the `answerUrl` host and the Answer response URI:
 
 - `wss://`/`https://` only in production.
@@ -1153,9 +1148,6 @@ policy to the `answerUrl` host and the Answer response URI:
   `PlivoFrameSerializer` state (`streamId`, sequence, resamplers) is per call.
 - A bot that cannot handle several connections is a bot-side limit; route
   applications to different URLs or instances.
-- **SIP:** one `SIPTransport` handles one call; `max_concurrent_calls` is
-  process-wide (default 2, then 486) and must be raised for more. Concurrency
-  needs N connections + N transports. This is why SIP is not the default.
 
 ## 12. SIP applications
 
@@ -1175,8 +1167,7 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 
 ### Unit
 
-- `buildAppDial()`: sip → `answerUrl`; websocket → `WebSocket/edge` with
-  `grant`, `ulaw`, `f(json)`.
+- `buildAppDial()`: `WebSocket/edge` with `grant`, `ulaw`, `f(json)`.
 - `v()` lands as query parameters on the `[edge]` URI, not channel variables.
 - `v()` encoder: `! ' ( ) * ~` and `+` are percent-encoded.
 - Application validation: defaults per field; `ws://`/`http://` rejected without
@@ -1258,50 +1249,50 @@ pnpm test:e2e      # optional; needs a disposable E2E_DATABASE_URL
 
 ## 15. File map
 
-| File                                                        | Responsibility                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/database/src/schema/account.entity.ts`            | Accounts, token hash, encrypted callback secret, status                                                                                                                                                                                                                |
-| `packages/database/src/schema/application.entity.ts`        | Application fields, callback URLs/methods                                                                                                                                                                                                                              |
-| `packages/database/src/schema/media-grant.entity.ts`        | Grant table; `codec` check is `ulaw` only                                                                                                                                                                                                                              |
-| `packages/database/src/schema/message.entity.ts`            | Message fidelity fields (`encoding`, `smsc`, `smsc_status`, `reported_at`)                                                                                                                                                                                             |
-| `packages/database/migrations/`                             | `0013` gateway digest, `0014` drop `md5_cred`, `0015` message fidelity, `0016` media codec, `0019` callback defaults, `0020` fallback columns, `0021` Plivo/Vobiz application shape, `0022` drop `webhook_url`, `0023` drop outbox, `0024` accounts + tenant isolation |
-| `apps/api/src/modules/applications/dto/applications.dto.ts` | Application validation; `answerUrl` required                                                                                                                                                                                                                           |
-| `apps/api/src/modules/applications/applications.service.ts` | Create/update, callback field mapping                                                                                                                                                                                                                                  |
-| `apps/api/src/modules/accounts/accounts.service.ts`         | Signup, credentials, token/callback rotation, close                                                                                                                                                                                                                    |
-| `apps/api/src/common/guards/account-auth.guard.ts`          | HTTP Basic `auth_id:auth_token` guard                                                                                                                                                                                                                                  |
-| `apps/api/src/modules/callbacks/callback-types.ts`          | Shared callback types                                                                                                                                                                                                                                                  |
-| `apps/api/src/modules/callbacks/callback-format.ts`         | `callbackTime`, `encodeCallbackParams`                                                                                                                                                                                                                                 |
-| `apps/api/src/modules/callbacks/callback-signer.ts`         | V3 signing                                                                                                                                                                                                                                                             |
-| `apps/api/src/modules/callbacks/callbacks.service.ts`       | Answer request, notify, delivery/retry                                                                                                                                                                                                                                 |
-| `apps/api/src/modules/callbacks/callbacks.module.ts`        | Named `callbacks` HTTP client; exports signer/service                                                                                                                                                                                                                  |
-| `apps/api/src/modules/calls/call-origination.service.ts`    | `originateAppLeg()` (resolve + grant + ARI originate)                                                                                                                                                                                                                  |
-| `apps/api/src/modules/calls/call-lifecycle.service.ts`      | State machine, watchdog, finalize, graceful drain                                                                                                                                                                                                                      |
-| `apps/api/src/modules/calls/call-callbacks.service.ts`      | Ring/hangup form callbacks                                                                                                                                                                                                                                             |
-| `apps/api/src/modules/calls/call-sweeper.service.ts`        | Boot + cron orphan sweeps                                                                                                                                                                                                                                              |
-| `apps/api/src/modules/calls/call-events.service.ts`         | ARI events; `source=answer_url` on resolution failure                                                                                                                                                                                                                  |
-| `apps/api/src/modules/calls/calls.service.ts`               | Create/transfer/hangup; outbound media per call                                                                                                                                                                                                                        |
-| `apps/api/src/modules/calls/dial-string.ts`                 | `WebSocket/edge` dial string, μ-law, Asterisk-safe encoder                                                                                                                                                                                                             |
-| `apps/api/src/modules/calls/answer-url.service.ts`          | Answer URL resolution                                                                                                                                                                                                                                                  |
-| `apps/api/src/modules/calls/answer.ts`                      | Safe `<Stream>`/JSON parsing, no XXE                                                                                                                                                                                                                                   |
-| `apps/api/src/modules/messages/messages.service.ts`         | Send/get/list + callback helpers                                                                                                                                                                                                                                       |
-| `apps/api/src/modules/messages/message-events.service.ts`   | Announcements, delivery reports, inbound SMS                                                                                                                                                                                                                           |
-| `apps/api/src/modules/messages/message-sweeper.service.ts`  | Stale queued SMS sweep                                                                                                                                                                                                                                                 |
-| `apps/api/src/modules/messages/message-callback.ts`         | Plivo-style SMS callback payload                                                                                                                                                                                                                                       |
-| `apps/api/src/modules/media-grants/*`                       | Grant create/redeem/cleanup                                                                                                                                                                                                                                            |
-| `apps/api/src/common/logging/*`                             | `X-Request-Id`, JSON logger                                                                                                                                                                                                                                            |
-| `packages/telephony-common/src/safe-url.ts`                 | `ipaddr.js` SSRF checks                                                                                                                                                                                                                                                |
-| `apps/ws-edge/src/relay.ts`                                 | Media relay + Plivo adapter                                                                                                                                                                                                                                            |
-| `apps/ws-edge/src/grants.ts`                                | Grant redeem/cache                                                                                                                                                                                                                                                     |
-| `apps/ws-edge/src/http.ts`                                  | HTTP server, upgrade, health, shutdown                                                                                                                                                                                                                                 |
-| `apps/ws-edge/src/log.ts`                                   | Edge logging                                                                                                                                                                                                                                                           |
-| `apps/ws-edge/src/index.ts`                                 | Bootstrap only                                                                                                                                                                                                                                                         |
-| `asterisk/conf/websocket_client.conf`                       | `[edge]` section                                                                                                                                                                                                                                                       |
-| `asterisk/entrypoint.sh`                                    | `MEDIA_EDGE_*` env allowlist                                                                                                                                                                                                                                           |
-| `docker-compose.yml`                                        | `api`, `ws-edge`, `asterisk`, `postgres`, `db-migrate`                                                                                                                                                                                                                 |
-| `.env.example`                                              | `MEDIA_EDGE_*`, `WS_CREDENTIAL_KEY`, `SIGNUP_*`, `WS_ALLOWED_HOSTS`, `ALLOW_INSECURE_WS`, `ANSWER_URL_TIMEOUT_MS`, `LOG_JSON`                                                                                                                                          |
-| `apps/api/test/unit.spec.ts`                                | Encoder, validation, merge, grants, adapter, SSRF, messages, drain                                                                                                                                                                                                     |
-| `apps/api/test/flow.e2e-spec.ts`                            | Routes, `answerUrl`, grants, Plivo round-trip                                                                                                                                                                                                                          |
-| `README.md`, `PLAN.md`                                      | Architecture, edge, Plivo parity, operations                                                                                                                                                                                                                           |
+| File                                                        | Responsibility                                                                                                                |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `packages/database/src/schema/account.entity.ts`            | Accounts, token hash, encrypted callback secret, status                                                                       |
+| `packages/database/src/schema/application.entity.ts`        | Application fields, callback URLs/methods                                                                                     |
+| `packages/database/src/schema/media-grant.entity.ts`        | Grant table; `codec` check is `ulaw` only                                                                                     |
+| `packages/database/src/schema/message.entity.ts`            | Message fidelity fields (`encoding`, `smsc`, `smsc_status`, `reported_at`)                                                    |
+| `packages/database/migrations/`                             | Drizzle SQL migrations and snapshots, applied by the `db-migrate` service                                                     |
+| `apps/api/src/modules/applications/dto/applications.dto.ts` | Application validation; `answerUrl` required                                                                                  |
+| `apps/api/src/modules/applications/applications.service.ts` | Create/update, callback field mapping                                                                                         |
+| `apps/api/src/modules/accounts/accounts.service.ts`         | Signup, credentials, token/callback rotation, close                                                                           |
+| `apps/api/src/common/guards/account-auth.guard.ts`          | HTTP Basic `auth_id:auth_token` guard                                                                                         |
+| `apps/api/src/modules/callbacks/callback-types.ts`          | Shared callback types                                                                                                         |
+| `apps/api/src/modules/callbacks/callback-format.ts`         | `callbackTime`, `encodeCallbackParams`                                                                                        |
+| `apps/api/src/modules/callbacks/callback-signer.ts`         | V3 signing                                                                                                                    |
+| `apps/api/src/modules/callbacks/callbacks.service.ts`       | Answer request, notify, delivery/retry                                                                                        |
+| `apps/api/src/modules/callbacks/callbacks.module.ts`        | Named `callbacks` HTTP client; exports signer/service                                                                         |
+| `apps/api/src/modules/calls/call-origination.service.ts`    | `originateAppLeg()` (resolve + grant + ARI originate)                                                                         |
+| `apps/api/src/modules/calls/call-lifecycle.service.ts`      | State machine, watchdog, finalize, graceful drain                                                                             |
+| `apps/api/src/modules/calls/call-callbacks.service.ts`      | Ring/hangup form callbacks                                                                                                    |
+| `apps/api/src/modules/calls/call-sweeper.service.ts`        | Boot + cron orphan sweeps                                                                                                     |
+| `apps/api/src/modules/calls/call-events.service.ts`         | ARI events; `source=answer_url` on resolution failure                                                                         |
+| `apps/api/src/modules/calls/calls.service.ts`               | Create/transfer/hangup; outbound media per call                                                                               |
+| `apps/api/src/modules/calls/dial-string.ts`                 | `WebSocket/edge` dial string, μ-law, Asterisk-safe encoder                                                                    |
+| `apps/api/src/modules/calls/answer-url.service.ts`          | Answer URL resolution                                                                                                         |
+| `apps/api/src/modules/calls/answer.ts`                      | Safe `<Stream>`/JSON parsing, no XXE                                                                                          |
+| `apps/api/src/modules/messages/messages.service.ts`         | Send/get/list + callback helpers                                                                                              |
+| `apps/api/src/modules/messages/message-events.service.ts`   | Announcements, delivery reports, inbound SMS                                                                                  |
+| `apps/api/src/modules/messages/message-sweeper.service.ts`  | Stale queued SMS sweep                                                                                                        |
+| `apps/api/src/modules/messages/message-callback.ts`         | Plivo-style SMS callback payload                                                                                              |
+| `apps/api/src/modules/media-grants/*`                       | Grant create/redeem/cleanup                                                                                                   |
+| `apps/api/src/common/logging/*`                             | `X-Request-Id`, JSON logger                                                                                                   |
+| `packages/telephony-common/src/safe-url.ts`                 | `ipaddr.js` SSRF checks                                                                                                       |
+| `apps/ws-edge/src/relay.ts`                                 | Media relay + Plivo adapter                                                                                                   |
+| `apps/ws-edge/src/grants.ts`                                | Grant redeem/cache                                                                                                            |
+| `apps/ws-edge/src/http.ts`                                  | HTTP server, upgrade, health, shutdown                                                                                        |
+| `apps/ws-edge/src/log.ts`                                   | Edge logging                                                                                                                  |
+| `apps/ws-edge/src/index.ts`                                 | Bootstrap only                                                                                                                |
+| `asterisk/conf/websocket_client.conf`                       | `[edge]` section                                                                                                              |
+| `asterisk/entrypoint.sh`                                    | `MEDIA_EDGE_*` env allowlist                                                                                                  |
+| `docker-compose.yml`                                        | `api`, `ws-edge`, `asterisk`, `postgres`, `db-migrate`                                                                        |
+| `.env.example`                                              | `MEDIA_EDGE_*`, `WS_CREDENTIAL_KEY`, `SIGNUP_*`, `WS_ALLOWED_HOSTS`, `ALLOW_INSECURE_WS`, `ANSWER_URL_TIMEOUT_MS`, `LOG_JSON` |
+| `apps/api/test/unit.spec.ts`                                | Encoder, validation, merge, grants, adapter, SSRF, messages, drain                                                            |
+| `apps/api/test/flow.e2e-spec.ts`                            | Routes, `answerUrl`, grants, Plivo round-trip                                                                                 |
+| `README.md`, `docs/README.md`, `docs/api/README.md`         | Architecture, edge, Plivo parity, operations, API reference                                                                   |
 
 ## 16. References
 

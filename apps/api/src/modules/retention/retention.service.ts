@@ -10,7 +10,7 @@ import { calls, messages } from "@gsm2sip-telephony/database";
 import { AppConfig } from "../../config/configuration.js";
 import { TERMINAL } from "../calls/call-status.js";
 
-/** CDR retention (PLAN M8). Days <= 0 keeps records forever. */
+/** CDR retention. Days <= 0 keeps records forever. */
 @Injectable()
 export class RetentionService {
   private readonly log = new Logger(RetentionService.name);

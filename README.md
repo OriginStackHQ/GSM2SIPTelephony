@@ -9,6 +9,12 @@ GSM2SIP phone --SIP--> Asterisk 22.10.1 --ARI (HTTP+WS)--> NestJS control API --
                           +--> application endpoint (chan_websocket or PJSIP)
 ```
 
+## Documentation
+
+- [`docs/api/README.md`](docs/api/README.md) — REST API reference: resources, webhooks/callbacks, XML verbs
+- [`docs/README.md`](docs/README.md) — architecture and operations (media edge, Plivo parity, security)
+- Swagger UI at `http://localhost:3080/docs` (schema at `/docs-json`)
+
 ## Run (everything in Docker: Postgres 17, Asterisk, Node)
 
 ```
@@ -50,7 +56,7 @@ from the `POSTGRES_*` values used by the postgres image; for local Node
 `POSTGRES_PASSWORD` URL-safe or URL-encode it: it is interpolated into
 `DATABASE_URL`, so raw `@ : / # %` break the DSN. `WS_CREDENTIAL_KEY` must be at
 least 32 characters, or the API refuses to boot; in production `ARI_PASSWORD` is
-required too. Credentials are no longer configured: each account gets its own
+required too. Credentials are per account: each account gets its own
 `authId`/`authToken` from `POST /v1/accounts`.
 
 Live call state lives in memory, so on boot the API marks calls left

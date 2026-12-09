@@ -170,7 +170,7 @@ export class AccountsService {
     }
   }
 
-  /** Rotate the single auth token; the old token is invalid immediately. */
+  /** Rotate the single auth token; the previous token is invalid immediately. */
   async rotateToken(id: string): Promise<string> {
     const authToken = generateAuthToken();
     const [updated] = await this.db

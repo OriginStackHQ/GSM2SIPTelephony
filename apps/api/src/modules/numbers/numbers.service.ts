@@ -110,7 +110,7 @@ export class NumbersService {
     return n;
   }
 
-  /** PLAN §5: a number has exactly one active application; this is just a row update. */
+  /** A number has exactly one active application; rebinding is a row update. */
   async update(accountId: string, msisdn: string, dto: UpdateNumberDto) {
     await this.get(accountId, msisdn);
     const patch: Partial<NewNumber> = { updatedAt: new Date() };

@@ -1,0 +1,2 @@
+# Shell scripts keep LF so their shebang resolves inside Linux containers.
+*.sh text eol=lf

@@ -10,7 +10,7 @@ import { AriClient } from "../ari/ari.client.js";
 import { AriEventsService } from "../ari/ari-events.service.js";
 
 /**
- * Writes a gateway into Asterisk's PJSIP Realtime tables (PLAN §7).
+ * Writes a gateway into Asterisk's PJSIP Realtime tables.
  * One endpoint per DEVICE; numbers are selected by X-GSM-* headers, not by registration.
  *
  * The app sends its SIP username in the `From` user part of every request
@@ -118,8 +118,8 @@ export class PjsipProvisioningService {
     sipUser: string,
     options: { reload?: boolean; subscribe?: boolean } = {},
   ) {
-    // PLAN: "insert rows + pjsip reload". Realtime rows are read on demand;
-    // reload so Asterisk picks up the changed endpoint, including identify_by.
+    // Realtime rows are read on demand; reload so Asterisk picks up the
+    // changed endpoint, including identify_by.
     if (options.reload !== false) await this.ari.reloadModule("res_pjsip.so");
     if (options.subscribe !== false) await this.subscribe(sipUser);
   }

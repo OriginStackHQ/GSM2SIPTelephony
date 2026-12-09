@@ -15,14 +15,14 @@ import { MessagesService } from "./messages.service.js";
 
 /**
  * The gateway keeps an outbound SMS in its outbox for 24 h (`SmsOutbox.EXPIRY_MS`)
- * and then prunes it; once it is gone no report can ever arrive. One extra hour
+ * and then prunes it; after that no report can ever arrive. One extra hour
  * of margin keeps this sweep from racing a report the phone is still retrying.
  */
 const GATEWAY_SMS_EXPIRY_MS = 24 * 60 * 60 * 1000;
 export const QUEUED_SMS_TIMEOUT_MS = GATEWAY_SMS_EXPIRY_MS + 60 * 60 * 1000;
 export const STALE_SMS_ERROR = "no report from gateway";
 
-/** Fails outbound SMS rows that can no longer receive a delivery report. */
+/** Fails outbound SMS rows that cannot receive a delivery report. */
 @Injectable()
 export class MessageSweeperService implements OnApplicationBootstrap {
   private readonly log = new Logger(MessageSweeperService.name);

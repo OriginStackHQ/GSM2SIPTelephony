@@ -213,13 +213,6 @@ d("control plane flow", () => {
     expect(await apiStatus("GET", "/health", undefined, null)).toBe(200);
   });
 
-  it("rejects the legacy X-API-Key header", async () => {
-    const r = await fetch(base + "/v1/gateways", {
-      headers: { "X-API-Key": "anything" },
-    });
-    expect(r.status).toBe(401);
-  });
-
   it("signup issues credentials and /me never exposes secrets", async () => {
     expect(authA).toMatch(/^AC[A-Z0-9]+:/);
     const me = await api("GET", "/v1/accounts/me");

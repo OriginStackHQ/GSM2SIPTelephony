@@ -52,7 +52,7 @@ export class MessagesService {
 
   // ------------------------------------------------------------ outbound
 
-  /** PLAN §6.4: SIP MESSAGE to the gateway; X-SMS-Id lets its delivery reports refer back to this row. */
+  /** SIP MESSAGE to the gateway; X-SMS-Id lets its delivery reports refer back to this row. */
   async send(accountId: string, dto: SendMessageDto) {
     const row = await findNumberWithGateway(this.db, dto.fromNumber);
     if (!row || row.number.accountId !== accountId)

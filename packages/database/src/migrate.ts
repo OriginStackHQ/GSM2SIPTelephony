@@ -7,10 +7,8 @@ import * as schema from "./schema/index.js";
 const LOCK_KEYS = ["gsm2sip", "migrations"];
 
 /**
- * Brings the database up to date. The initial migration is idempotent
- * (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`), so it is safe to
- * run against a fresh database as well as one created before migrations
- * existed, and safe to re-run after a partial failure.
+ * Brings the database up to date. Safe to run against a fresh or an existing
+ * database, and safe to re-run after a partial failure.
  *
  * A Postgres advisory lock serializes concurrent runs (multiple migrator
  * replicas, or `db-migrate` racing a restart). The lock and the migrations run

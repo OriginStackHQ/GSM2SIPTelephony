@@ -16,7 +16,7 @@ const LIVE: CallStatus[] = ["queued", "ringing", "in-progress"];
 
 /**
  * Recovers recordings whose completion event was lost (API restart, ARI
- * reconnect). Only rows of calls that are no longer live are touched: while a
+ * reconnect). Only rows of calls that are not live are touched: while a
  * call is live Asterisk may still be writing the file.
  */
 @Injectable()

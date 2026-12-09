@@ -529,7 +529,7 @@ describe("update DTOs can clear optional fields with null", () => {
     plain: object,
   ) => schema.safeParse(plain).success;
 
-  it("gateway update no longer accepts the removed host field", () => {
+  it("gateway update only accepts sipPassword and enabled", () => {
     expect(ok(updateGatewaySchema, { sipPassword: "Gate1001PassWord" })).toBe(
       true,
     );

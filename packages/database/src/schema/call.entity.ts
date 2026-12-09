@@ -58,7 +58,7 @@ export const calls = pgTable(
     index("calls_started_idx").on(t.startedAt),
     index("calls_status_idx").on(t.status),
     index("calls_account_started_idx").on(t.accountId, t.startedAt),
-    // A number carries one call at a time; terminal rows are excluded so history can grow.
+    // A number carries one call at a time; terminal rows are excluded so completed calls can accumulate.
     uniqueIndex("calls_one_live_per_number")
       .on(t.number)
       .where(sql`${t.status} in ('queued', 'ringing', 'in-progress')`),

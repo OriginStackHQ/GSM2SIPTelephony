@@ -142,7 +142,7 @@ export class Relay {
   ) {
     if (this.reattachTimer) clearTimeout(this.reattachTimer);
     if (this.asterisk !== ws) {
-      // Retire the old socket's handlers: its late close must not end the new leg.
+      // Retire the previous socket's handlers: its late close must not end the new leg.
       this.asterisk.removeListener("message", this.onAsteriskMessage);
       this.asterisk.removeListener("close", this.onAsteriskClose);
       this.asterisk.removeListener("error", this.onAsteriskError);
